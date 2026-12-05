@@ -1083,7 +1083,7 @@ maintain = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "py2bit", specifier = ">=1.0.2" }]
+requires-dist = [{ name = "py2bit", specifier = ">=1.0.1,!=1.0.2" }]
 
 [package.metadata.requires-dev]
 ci = [
@@ -1689,14 +1689,14 @@ wheels = [
 
 [[package]]
 name = "py2bit"
-version = "1.0.2"
+version = "1.0.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f7/29/0e51573db9a9ba86f871c5e689e94a1134b1d74fcecab01972e753b5c2ad/py2bit-1.0.2.tar.gz", hash = "sha256:a9ebaf734a459ff229d6ac10999a068d4826ecd18adf1a698a118b9b69278484", size = 18761, upload-time = "2026-11-22T13:38:41.348Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/46/3b/9dedd2e35cebcd4eb3539514b5ac674fd45654404839e6f9eff6e25d67c7/py2bit-1.0.1.tar.gz", hash = "sha256:4972f85eb3844cdfba43eb54ab3c8349a0536e03dfd7db07ca8d3447285ad20c", size = 18765, upload-time = "2026-04-21T08:07:49.709Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/81/a0/311be1bd6972a3ee15d6a3bedd27f3d3587d74208bb9b3288a2eae633dca/py2bit-1.0.2-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:e4433b131f75866ff2ee2c1a6db247ca90dac37b50498acd1ba63b7eeaa1d403", size = 49792, upload-time = "2026-11-22T13:38:42.581Z" },
-    { url = "https://files.pythonhosted.org/packages/5e/86/a29c8709a07a62fc32587efc84e9af534528dd181cfafe05d9d4c58016e2/py2bit-1.0.2-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:670a8f3e1384a0a2c48f54f4642293e8090857ce4ad1af9ffd5c19cbefcd5833", size = 49822, upload-time = "2026-11-22T13:38:43.388Z" },
-    { url = "https://files.pythonhosted.org/packages/a0/4b/af2dfec078767708aa27a2639df15c9f76bb8f1ffe83bbb08788d1f819ff/py2bit-1.0.2-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:b1d07e49f9372bbb5628e5ccc5041cbb2f4896610d740051b9729a9930618cde", size = 50886, upload-time = "2026-11-22T13:38:44.384Z" },
-    { url = "https://files.pythonhosted.org/packages/de/0f/f1e7091be665c25debfabaa60f97236bf2b017a53a200c047f73927c4138/py2bit-1.0.2-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:a9d0095714c6ee62427e9f3d9430fd015e36b8590b670645af911f3d342608be", size = 50836, upload-time = "2026-11-22T13:38:45.19Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/36/39ac424a99f3bd2c61ba13e1d4c8a904b81f897a8b990847241b224485d9/py2bit-1.0.1-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:d704a7268cb4762c4473d7cf7e24e49ae5e5b45a1ab620a75303642670a4d284", size = 49664, upload-time = "2026-04-21T08:07:51.106Z" },
+    { url = "https://files.pythonhosted.org/packages/77/7d/c4245968c26e7ac22fa72f10d214bcb521bbd29c63431374fc9b2f898d7b/py2bit-1.0.1-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:7ff33115185d741d76d5ecd4e8169b9c6705c98f0cac4953b47c7c628e223f31", size = 49708, upload-time = "2026-04-21T08:07:52.223Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/67/6ea73b2173bcb1abe3a947fbd090cf96ee1b0a75f3f690e8902dc8ffdbfa/py2bit-1.0.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:0cbd9754342dc9595f46b18e655af01d89e78d9762b0b541fcd4e96076523275", size = 50772, upload-time = "2026-04-21T08:07:53.109Z" },
+    { url = "https://files.pythonhosted.org/packages/59/a1/18fad0ca587eef5ba25a207db5f9730058365825bfdd1fc6650ab2b25609/py2bit-1.0.1-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:cf81b59b5be9b8e35b06c49025c30b906cc2451923b48b1e7fa7302494e7f320", size = 50711, upload-time = "2026-04-21T08:07:54.006Z" },
 ]
 
 [[package]]

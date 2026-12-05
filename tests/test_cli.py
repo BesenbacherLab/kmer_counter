@@ -2,11 +2,13 @@
 
 import gzip
 import io
+from collections import Counter
 
 import pytest
 
 from kmer_counter import cli
-from tests import DATA_DIR, TEST_2BIT
+from kmer_counter.utils import reverse_complement
+from tests import DATA_DIR, TEST_2BIT, TEST_2BIT_LAST_BASES, TEST_2BIT_LAST_CHROM
 
 POS_FILE = str(DATA_DIR / "pos_test.txt")
 BED_FILE = str(DATA_DIR / "bg_test.bed")
@@ -113,6 +115,36 @@ def test_background_rejects_bad_bedgraph(capsys, tmp_path, text, message):
     assert code == 1
     assert out == ""
     assert message in err
+
+
+def test_background_to_end_of_last_sequence(capsys, tmp_path):
+    # py2bit 1.0.2 fails to read the last bases of the last sequence in a 2bit file.
+    bed = tmp_path / "end.bed"
+    bed.write_text(f"{TEST_2BIT_LAST_CHROM} 91 100\n")
+    code, out, err = run(capsys, ["background", TEST_2BIT, "--bed", str(bed), "-r1"])
+    assert code == 0, err
+    expected = Counter()
+    for i in range(1, 9):  # positions 91-98; position 99 is the last base, so it has no 3-mer
+        kmer = TEST_2BIT_LAST_BASES[i - 1 : i + 2]
+        expected[kmer if kmer[1] in "AC" else reverse_complement(kmer)] += 1
+    assert parse_output(out) == expected
+
+
+def test_long_2bit_file_gives_the_same_counts(capsys, make_genome, tmp_path):
+    seqs = {"ctg1": "ACGTTGCAAGGCTTANNNNACGTACGGT", "ctg2": "GATTACAGATTACA"}
+    bed = tmp_path / "all.bed"
+    bed.write_text("ctg1 0 28\nctg2 0 14\n")
+    positions = tmp_path / "snvs.txt"
+    positions.write_text("ctg1 5 T A\nctg2 14 A G\n")
+    for args in (["background", "{genome}", "--bed", str(bed), "-r1"], ["snv", "{genome}", str(positions)]):
+        outputs = []
+        for long in (False, True):
+            genome = make_genome(seqs, long=long)
+            code, out, err = run(capsys, [genome if a == "{genome}" else a for a in args])
+            assert code == 0, err
+            outputs.append(out)
+        assert outputs[0]
+        assert outputs[0] == outputs[1]
 
 
 def test_background_gzipped_bed_and_stdin(capsys, tmp_path, monkeypatch):

@@ -50,6 +50,12 @@ Positions files, BED files and bedGraph files may be gzipped (if the name ends i
 **Reference genomes** must be in 2bit format. 2bit files can be downloaded from
 `https://hgdownload.cse.ucsc.edu/goldenpath/{genome}/bigZips/{genome}.2bit`, where `{genome}` is a valid UCSC genome assembly name (for example "hg38").
 
+Other assemblies, such as de novo assemblies, can be converted from FASTA with UCSC's `faToTwoBit` (available from bioconda as `ucsc-fatotwobit`):
+```bash
+faToTwoBit -long {assembly}.fa {assembly}.2bit
+```
+`-long` is needed when the assembly has more than 4 Gb of sequence, for example a diploid human assembly; kmer_counter reads both kinds of 2bit file. The sequence names are the first word of each FASTA header, as in BAM and VCF files made with common aligners. faToTwoBit stores IUPAC ambiguity codes (R, Y, ...) as N, so k-mers that contain them are skipped.
+
 ### Counting k-mers at SNVs
 To count the 3-mers at the SNVs in a positions file:
 ```bash

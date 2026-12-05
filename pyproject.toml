@@ -26,7 +26,8 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 dependencies = [
-    "py2bit>=1.0.2",
+    # 1.0.2 fails to read the last bases of the last sequence in a 2bit file.
+    "py2bit>=1.0.1,!=1.0.2",
 ]
 
 [project.urls]

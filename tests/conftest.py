@@ -16,10 +16,11 @@ if TYPE_CHECKING:
 _BASE_CODES = {"T": 0, "C": 1, "A": 2, "G": 3}
 
 
-def write_2bit(path: Path, seqs: dict[str, str]) -> None:
-    """Write sequences to a 2bit file (py2bit can only read them).
+def write_2bit(path: Path, seqs: dict[str, str], *, long: bool = False) -> None:
+    """Write sequences to a 2bit file (py2bit can only read them), laid out like faToTwoBit does.
 
-    N runs are stored as N blocks. Soft-masking is not supported.
+    N runs are stored as N blocks. Soft-masking is not supported. With `long=True`
+    the file uses 64-bit offsets (version 1), like `faToTwoBit -long`.
     """
     names = list(seqs)
     records = []
@@ -38,30 +39,34 @@ def write_2bit(path: Path, seqs: dict[str, str]) -> None:
             packed.append(byte)
         records.append(record + bytes(packed))
 
-    header = struct.pack("<IIII", 0x1A412743, 0, len(names), 0)
-    offset = len(header) + sum(1 + len(name.encode()) + 4 for name in names)
+    version, offset_format = (1, "<Q") if long else (0, "<I")
+    header = struct.pack("<IIII", 0x1A412743, version, len(names), 0)
+    offset = len(header) + sum(1 + len(name.encode()) + struct.calcsize(offset_format) for name in names)
     index = b""
     for name, record in zip(names, records, strict=True):
-        index += struct.pack("<B", len(name.encode())) + name.encode() + struct.pack("<I", offset)
+        index += struct.pack("<B", len(name.encode())) + name.encode() + struct.pack(offset_format, offset)
         offset += len(record)
-    # lib2bit reads slightly past the end of the last record, so pad the file.
-    path.write_bytes(header + index + b"".join(records) + b"\0" * 4)
+    # No padding after the last record, as in files from faToTwoBit.
+    path.write_bytes(header + index + b"".join(records))
 
 
 @pytest.fixture
-def make_genome(tmp_path: Path) -> Callable[[dict[str, str]], str]:
-    """Return a function that writes sequences to a 2bit file and returns its path."""
+def make_genome(tmp_path: Path) -> Callable[..., str]:
+    """Return a function that writes sequences to a 2bit file and returns its path.
 
-    def make(seqs: dict[str, str]) -> str:
-        path = tmp_path / "genome.2bit"
-        write_2bit(path, seqs)
+    The function takes the sequences and an optional `long` flag (see `write_2bit`).
+    """
+
+    def make(seqs: dict[str, str], *, long: bool = False) -> str:
+        path = tmp_path / ("genome_long.2bit" if long else "genome.2bit")
+        write_2bit(path, seqs, long=long)
         return str(path)
 
     return make
 
 
 @pytest.fixture
-def open_genome(make_genome: Callable[[dict[str, str]], str]) -> Iterator[Callable[[dict[str, str]], object]]:
+def open_genome(make_genome: Callable[..., str]) -> Iterator[Callable[[dict[str, str]], object]]:
     """Return a function that writes sequences to a 2bit file and opens it with py2bit."""
     opened = []
 
