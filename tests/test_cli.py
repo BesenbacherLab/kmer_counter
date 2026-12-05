@@ -1,13 +1,39 @@
 """Tests for the `cli` module."""
 
+import gzip
+import io
+
 import pytest
 
 from kmer_counter import cli
+from tests import DATA_DIR, TEST_2BIT
+
+POS_FILE = str(DATA_DIR / "pos_test.txt")
+BED_FILE = str(DATA_DIR / "bg_test.bed")
 
 
-def test_main():
-    """Basic CLI test."""
-    assert cli.main([]) == 0
+def parse_output(out):
+    """Parse `kmer count` lines into a dict, checking that they are sorted."""
+    lines = out.splitlines()
+    kmers = [line.split(" ")[0] for line in lines]
+    assert kmers == sorted(kmers)
+    return {kmer: float(count) for kmer, count in (line.split(" ") for line in lines)}
+
+
+def run(capsys, args):
+    """Run the CLI and return (exit code, stdout, stderr)."""
+    try:
+        code = cli.main(args)
+    except SystemExit as exit_:
+        code = exit_.code
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def test_no_command_is_an_error(capsys):
+    code, _, err = run(capsys, [])
+    assert code == 2
+    assert "a command is required" in err
 
 
 def test_show_help(capsys):
@@ -23,6 +49,12 @@ def test_show_help(capsys):
     assert "kmer_counter" in captured.out
 
 
+def test_version(capsys):
+    code, out, _ = run(capsys, ["-V"])
+    assert code == 0
+    assert out.startswith("version:")
+
+
 def test_snv(capsys):
     res = {
         "GAT": 1,
@@ -36,55 +68,138 @@ def test_snv(capsys):
         "ACC": 2,
         "CCG": 1,
     }
-    assert cli.main(["snv", "tests/data/test.2bit", "tests/data/pos_test.txt", "-r1"]) == 0
-    captured = capsys.readouterr()
-    D = {}
-    for line in captured.out.split("\n"):
-        if line == "":
-            continue
-        kmer, count = line.split(" ")
-        assert res[kmer] == int(count)
+    code, out, _ = run(capsys, ["snv", TEST_2BIT, POS_FILE, "-r1"])
+    assert code == 0
+    assert parse_output(out) == res
 
 
 def test_background(capsys):
+    # Counted independently by slicing the sequence of the three (non-overlapping) intervals.
     res = {
-        "GCA": 7,
-        "CAC": 16,
-        "ACC": 15,
-        "CCA": 14,
-        "ACG": 3,
-        "GCG": 12,
-        "GCC": 24,
-        "CCC": 14,
-        "CAG": 11,
-        "GCT": 7,
-        "TAG": 8,
-        "TAA": 6,
-        "AAT": 5,
-        "AAA": 8,
-        "ACT": 4,
-        "TAC": 1,
-        "TCT": 4,
-        "GAG": 9,
-        "GAT": 12,
-        "CAT": 1,
-        "AAC": 5,
-        "GAA": 1,
-        "GAC": 3,
-        "TCA": 12,
-        "CAA": 8,
-        "TCC": 9,
-        "CCT": 16,
-        "AAG": 5,
-        "CCG": 16,
-        "ACA": 3,
-        "TAT": 1,
-    }
-    assert cli.main(["background", "tests/data/test.2bit", "--bed", "tests/data/bg_test.bed", "-r1"]) == 0
-    captured = capsys.readouterr()
-    D = {}
-    for line in captured.out.split("\n"):
-        if line == "":
-            continue
-        kmer, count = line.split(" ")
-        assert res[kmer] == int(count)
+        "AAA": 7, "AAC": 3, "AAG": 3, "AAT": 4, "ACA": 1, "ACC": 8, "ACG": 2, "ACT": 3,
+        "CAA": 4, "CAC": 8, "CAG": 6, "CAT": 1, "CCA": 9, "CCC": 7, "CCG": 5, "CCT": 8,
+        "GAA": 1, "GAC": 2, "GAG": 6, "GAT": 4, "GCA": 4, "GCC": 11, "GCG": 5, "GCT": 5,
+        "TAA": 4, "TAC": 1, "TAG": 5, "TAT": 1, "TCA": 5, "TCC": 4, "TCT": 4,
+    }  # fmt: skip
+    code, out, _ = run(capsys, ["background", TEST_2BIT, "--bed", BED_FILE, "-r1"])
+    assert code == 0
+    assert parse_output(out) == res
+
+
+def test_background_gzipped_bed_and_stdin(capsys, tmp_path, monkeypatch):
+    _, expected, _ = run(capsys, ["background", TEST_2BIT, "--bed", BED_FILE, "-r1"])
+    bed_text = (DATA_DIR / "bg_test.bed").read_text()
+    gz_path = tmp_path / "regions.bed.gz"
+    with gzip.open(gz_path, "wt", encoding="utf-8") as f:
+        f.write(bed_text)
+    assert run(capsys, ["background", TEST_2BIT, "--bed", str(gz_path), "-r1"])[1] == expected
+    monkeypatch.setattr("sys.stdin", io.StringIO(bed_text))
+    assert run(capsys, ["background", TEST_2BIT, "--bed", "-", "-r1"])[1] == expected
+
+
+def test_background_rejects_overlapping_bed(capsys, tmp_path):
+    bed = tmp_path / "overlap.bed"
+    bed.write_text("chr1:1012200-1012400 10 20\nchr1:1012200-1012400 15 30\n")
+    code, out, err = run(capsys, ["background", TEST_2BIT, "--bed", str(bed), "-r1"])
+    assert code == 1
+    assert out == ""
+    assert "overlap" in err
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--bed", BED_FILE],  # neither --radius nor --before_after
+        ["--bed", BED_FILE, "-r1", "--before_after", "1", "1"],  # both
+        ["-r1"],  # neither --bed nor --all_autosomes
+        ["-r1", "--bed", BED_FILE, "--all_autosomes"],  # both
+        ["--bed", BED_FILE, "-r", "-1"],
+        ["--bed", BED_FILE, "--before_after", "1", "-1"],
+    ],
+)
+def test_background_usage_errors(capsys, options):
+    assert run(capsys, ["background", TEST_2BIT, *options])[0] == 2
+
+
+def test_missing_files_are_usage_errors(capsys, tmp_path):
+    code, _, err = run(capsys, ["snv", str(tmp_path / "missing.2bit"), POS_FILE])
+    assert code == 2
+    assert "2bit file not found" in err
+    code, _, err = run(capsys, ["snv", TEST_2BIT, str(tmp_path / "missing.txt")])
+    assert code == 2
+    assert "can't open" in err
+
+
+def test_unreadable_2bit_and_bad_integer_are_usage_errors(capsys, tmp_path):
+    bad = tmp_path / "bad.2bit"
+    bad.write_text("not a 2bit file")
+    code, _, err = run(capsys, ["snv", str(bad), POS_FILE])
+    assert code == 2
+    assert "can't read 2bit file" in err
+    code, _, err = run(capsys, ["snv", TEST_2BIT, POS_FILE, "-r", "x"])
+    assert code == 2
+    assert "invalid integer" in err
+
+
+def test_background_all_autosomes(capsys, make_genome):
+    genome = make_genome({"chr1": "ACGTA", "chr2": "TTT", "chrX": "GGGGG"})
+    code, out, _ = run(capsys, ["background", genome, "--all_autosomes", "--before_after", "0", "0"])
+    assert code == 0
+    assert parse_output(out) == {"A": 2, "C": 1, "G": 1, "T": 4}
+
+
+def test_all_autosomes_without_autosomes_is_an_error(capsys, make_genome):
+    genome = make_genome({"chrX": "ACGT"})
+    code, _, err = run(capsys, ["background", genome, "--all_autosomes", "-r1"])
+    assert code == 1
+    assert "no autosomes" in err
+
+
+def test_snv_rejects_vcf(capsys, tmp_path):
+    vcf = tmp_path / "variants.vcf"
+    vcf.write_text("#CHROM\tPOS\tID\tREF\tALT\nchr1:1012200-1012400\t28\t.\tG\tT\n")
+    code, out, err = run(capsys, ["snv", TEST_2BIT, str(vcf)])
+    assert code == 1
+    assert out == ""
+    assert "VCF" in err
+
+
+def test_indel(capsys, tmp_path):
+    variants = tmp_path / "indels.txt"
+    variants.write_text("chr1:1012200-1012400 106 C CCT\n")
+    code, out, _ = run(capsys, ["indel", TEST_2BIT, str(variants), "ins", "-r2"])
+    assert code == 0
+    # Three possible positions (see test_utils.test_indels), each k-mer and its reverse complement get 1/6.
+    expected = dict.fromkeys(["ACCT", "CCTT", "CTTA", "AGGT", "AAGG", "TAAG"], 1 / 6)
+    assert parse_output(out) == pytest.approx(expected)
+
+
+def test_indel_sample_with_seed_is_reproducible(capsys, tmp_path):
+    variants = tmp_path / "indels.txt"
+    variants.write_text("chr1:1012200-1012400 106 C CCT\nchr1:40884100-40884200 43 TCG T\n" * 10)
+    args = ["indel", TEST_2BIT, str(variants), "all", "-r2", "--sample", "--seed", "7"]
+    first = run(capsys, args)
+    assert first[0] == 0
+    assert run(capsys, args) == first
+
+
+def test_indel_radius_must_be_positive(capsys):
+    assert run(capsys, ["indel", TEST_2BIT, POS_FILE, "ins", "-r0"])[0] == 2
+
+
+@pytest.mark.parametrize(
+    ("args", "n_kmers"),
+    [
+        (["snv", TEST_2BIT, POS_FILE, "-r1"], 32),  # A or C in the middle
+        (["background", TEST_2BIT, "--bed", BED_FILE, "--before_after", "1", "0"], 16),
+        (["background", TEST_2BIT, "--bed", BED_FILE, "-r1", "--reverse_complement_method", "lexicographic"], 32),
+        (["indel", TEST_2BIT, POS_FILE, "ins", "-r1"], 16),
+    ],
+)
+def test_include_zeros(capsys, args, n_kmers):
+    _, without_zeros, _ = run(capsys, args)
+    code, out, _ = run(capsys, [*args, "--include_zeros"])
+    assert code == 0
+    counts = parse_output(out)
+    assert len(counts) == n_kmers
+    assert {k: v for k, v in counts.items() if v} == parse_output(without_zeros)
