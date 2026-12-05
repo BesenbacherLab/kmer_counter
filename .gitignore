@@ -9,6 +9,12 @@ pip-wheel-metadata/
 .pytest_cache/
 .mypy_cache/
 site/
-poetry.lock
 .venv/
 HOWTO.md
+
+# uv / sb-copier-uv tooling
+.venvs/
+/.pdm-build/
+/htmlcov/
+.cache/
+.ruff_cache/

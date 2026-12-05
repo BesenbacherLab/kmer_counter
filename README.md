@@ -4,7 +4,7 @@ Count kmers in regions or at SNVs or at indel breakpoints.
 
 ## Requirements
 
-kmer_counter requires Python 3.7 or above.
+kmer_counter requires Python 3.10 or above.
 
 ## Installation
 
@@ -59,3 +59,39 @@ And for deletion start breakpoints:
 kmer_counter indel -r 2 --sample {genome}.2bit {variants} del_start
 ```
 This will produce 2 counts for each deletion; one for the start breakpoint and one for the reverse complement at the k-mer at end breakpoint.
+
+
+## Development
+
+For development we use [uv](https://docs.astral.sh/uv/) to handle dependencies. Clone the repository and install the project with all its dependencies in a virtual environment (`.venv`):
+```bash
+git clone https://github.com/BesenbacherLab/kmer_counter.git
+cd kmer_counter
+uv sync
+```
+
+The code is installed in editable mode, so changes take effect without reinstalling. To run the tool in this environment:
+```bash
+uv run kmer_counter -h
+```
+or, from any directory, with the full path `/path/to/kmer_counter/.venv/bin/kmer_counter`.
+
+Run the tests on all supported Python versions with:
+```bash
+make setup   # once, creates an environment for each Python version
+make test
+```
+
+Add a dependency (here numpy) with:
+```bash
+uv add numpy
+```
+
+The version number is set in `pyproject.toml`. To make a new version, bump it with `uv version` (which also updates `uv.lock`), commit, tag the commit and publish it to PyPI:
+```bash
+uv version --bump minor    # or --bump patch / --bump major
+git commit -am "chore: version $(uv version --short)"
+git tag $(uv version --short)
+git push && git push --tags
+uv build && uv publish
+```

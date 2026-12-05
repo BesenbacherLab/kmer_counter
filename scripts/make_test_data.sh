@@ -12,4 +12,4 @@ gseq 1012200 1012400 | sort -R |\
   awk '$3!="T" {print "chr1:1012200-1012400", $2-1012200, $3, "T"}' | ~/Scripts/gorsort.sh > tests/data/pos_test.txt
 cat tests/data/pos_test.txt | awk '{print $1,$2-10,$2+10}' > tests/data/bg_test.bed
 
-#poetry run kmer_counter background tests/data/test.2bit --bed tests/data/bg_test.bed -r1 | gawk '{print "'\''"$1"'\'':",$2","}'
+#uv run kmer_counter background tests/data/test.2bit --bed tests/data/bg_test.bed -r1 | gawk '{print "'\''"$1"'\'':",$2","}'

@@ -34,7 +34,7 @@ def main(args = None):
     )
     snv_parser.add_argument('ref_genome', help='Reference genome in 2bit format', type=str)
     snv_parser.add_argument('mutations', 
-        type=argparse.FileType('r'), 
+        type=argparse.FileType('r', encoding='utf-8'), 
         help='A vcf-like file with SNVs. First four columns should be: Chrom, pos, ref, alt. '
         'Other columns are ignored. Non-SNV variants are ignored.')
     snv_parser.add_argument('-r', '--radius', type=int, metavar='R', default=1,
@@ -44,7 +44,7 @@ def main(args = None):
     indel_parser = subparsers.add_parser('indel', description='Count k-mers at indels.')
     indel_parser.add_argument('ref_genome', help='Reference genome in 2bit format', type=str)
     indel_parser.add_argument('mutations',
-        type=argparse.FileType('r'), 
+        type=argparse.FileType('r', encoding='utf-8'), 
         help='A sorted vcf-like file with indels. First four columns should be: Chrom, pos, ref, alt. '
         'Other columns are ignored. Non-indel variants are ignored. Indels should be left-aligned.')
     indel_parser.add_argument('type', choices=['ins', 'del_start', 'del_end', 'all', 'del'],
@@ -98,10 +98,13 @@ def main(args = None):
         return 0
 
     tb = py2bit.open(args.ref_genome)
+    input_file = None  # the input file opened below, closed after counting
 
     if args.command == 'indel':
+        input_file = args.mutations
         kmer_count = count_indels(args.mutations, tb, args.type, args.radius, args.sample)
     elif args.command == 'snv':
+        input_file = args.mutations
         dreader = PosReader(args.mutations, tb)
         kmer_count = count_non_indels(tb, dreader, args.radius, args.radius, 'middle')     
     elif args.command == 'background':
@@ -124,9 +127,11 @@ def main(args = None):
             if args.all_autosomes:
                 raise Exception('Either --bed or--all_autosomes option should be used. Not both.')
             if args.bed.endswith('.bed.gz'):
-                dreader = BedReader(gzip.open(args.bed, 'rt'))
+                input_file = gzip.open(args.bed, 'rt', encoding='utf-8')
+                dreader = BedReader(input_file)
             elif args.bed.endswith('.bed'):
-                dreader = BedReader(open(args.bed))
+                input_file = open(args.bed, encoding='utf-8')
+                dreader = BedReader(input_file)
             elif args.bed == '-':
                 dreader = BedReader(sys.stdin)
             else:
@@ -136,7 +141,11 @@ def main(args = None):
         else:
             raise Exception('Either --bed or--all_autosomes option should be used')
         kmer_count = count_non_indels(tb, dreader, before, after, args.reverse_complement_method)
-    
+
+    # All input has been read at this point, so close the input file (but leave standard input open).
+    if input_file is not None and input_file is not sys.stdin:
+        input_file.close()
+
     for x in kmer_count:
         print(x, kmer_count[x])
     
