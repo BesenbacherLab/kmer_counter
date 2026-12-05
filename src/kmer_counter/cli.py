@@ -1,16 +1,180 @@
 """Module that contains the command line application."""
 
+from __future__ import annotations
+
 import argparse
 import gzip
+import os
+import random
 import sys
+from contextlib import ExitStack
+from typing import TYPE_CHECKING, TextIO
 
 import py2bit
 
-from kmer_counter.counters import count_indels, count_non_indels
-from kmer_counter.readers import *
+from kmer_counter.counters import BREAKPOINT_TYPES, REVERSE_COMPLEMENT_METHODS, count_indels, count_non_indels
+from kmer_counter.readers import AllAutoReader, BedReader, InputFormatError, PosReader
+from kmer_counter.utils import possible_kmers
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+POSITIONS_HELP = (
+    "Text file with variants (- for standard input; may be gzipped). The first four whitespace-separated "
+    "columns must be: chromosome, position (1-based), reference allele, alternative allele. "
+    "Other columns, empty lines and lines starting with '#' are ignored."
+)
+INCLUDE_ZEROS_HELP = "Also output the possible k-mers that were not seen, with count 0."
 
 
-def main(args=None):
+def _int_at_least(minimum: int) -> Callable[[str], int]:
+    """Make an argparse type that accepts integers greater than or equal to `minimum`."""
+
+    def parse(value: str) -> int:
+        try:
+            number = int(value)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"invalid integer: {value!r}") from None
+        if number < minimum:
+            raise argparse.ArgumentTypeError(f"must be at least {minimum}, got {number}")
+        return number
+
+    return parse
+
+
+def get_parser() -> argparse.ArgumentParser:
+    """Return the command line parser.
+
+    Returns:
+        The argument parser.
+    """
+    parser = argparse.ArgumentParser(
+        prog="kmer_counter",
+        description="Count k-mers at SNVs, indel breakpoints or in genomic regions.",
+    )
+    parser.add_argument("-V", "--version", action="store_true", help="Show the version number and exit.")
+    subparsers = parser.add_subparsers(dest="command", help="What to count.")
+
+    snv_parser = subparsers.add_parser(
+        "snv",
+        help="Count k-mers at SNVs.",
+        description="Count k-mers at SNVs. The k-mer is centered on the SNV, and if the reference base is G or T "
+        "the reverse complement of the reference k-mer is counted instead.",
+    )
+    snv_parser.add_argument("ref_genome", help="Reference genome in 2bit format.")
+    snv_parser.add_argument(
+        "mutations",
+        help=f"{POSITIONS_HELP} Variants that are not SNVs are ignored with a warning.",
+    )
+    snv_parser.add_argument(
+        "-r",
+        "--radius",
+        type=_int_at_least(0),
+        metavar="R",
+        default=1,
+        help="Count the k-mer from R bases before to R bases after each SNV, i.e. k-mers of length 2R+1 (default: 1).",
+    )
+    snv_parser.add_argument("--include_zeros", action="store_true", help=INCLUDE_ZEROS_HELP)
+
+    indel_parser = subparsers.add_parser(
+        "indel",
+        help="Count k-mers at indel breakpoints.",
+        description="Count k-mers at indel breakpoints. For each breakpoint, both the k-mer and its reverse "
+        "complement are counted.",
+    )
+    indel_parser.add_argument("ref_genome", help="Reference genome in 2bit format.")
+    indel_parser.add_argument(
+        "mutations",
+        help=f"{POSITIONS_HELP} Indels must be left-aligned. Variants that are not indels are ignored with a warning.",
+    )
+    indel_parser.add_argument(
+        "type",
+        choices=BREAKPOINT_TYPES,
+        help="Breakpoints to count: ins (insertions), del_start or del_end (the start or end breakpoint of "
+        "deletions), del (both deletion breakpoints) or all.",
+    )
+    indel_parser.add_argument(
+        "-r",
+        "--radius",
+        type=_int_at_least(1),
+        metavar="R",
+        default=1,
+        help="Number of bases to include on each side of the breakpoint, i.e. k-mers of length 2R (default: 1).",
+    )
+    indel_parser.add_argument(
+        "--sample",
+        action="store_true",
+        help="Randomly choose one of the possible positions of an ambiguously aligned indel, instead of giving "
+        "each possible position a fraction of the count (which gives non-integer counts).",
+    )
+    indel_parser.add_argument(
+        "--seed",
+        type=int,
+        help="Seed for the random choices made by --sample, to get reproducible results.",
+    )
+    indel_parser.add_argument("--include_zeros", action="store_true", help=INCLUDE_ZEROS_HELP)
+
+    bg_parser = subparsers.add_parser(
+        "background",
+        help="Count k-mers in (regions of) a genome.",
+        description="Count k-mers in (regions of) a genome. Choose the regions with --bed or --all_autosomes, "
+        "and the k-mer size with --radius or --before_after.",
+    )
+    bg_parser.add_argument("ref_genome", help="Reference genome in 2bit format.")
+    regions = bg_parser.add_mutually_exclusive_group(required=True)
+    regions.add_argument(
+        "--bed",
+        help="BED file with the regions to count (- for standard input; may be gzipped). Coordinates are "
+        "0-based and half-open, and the intervals must not overlap. Empty lines and lines starting with "
+        "'#', 'track' or 'browser' are ignored.",
+    )
+    regions.add_argument(
+        "--all_autosomes",
+        action="store_true",
+        help="Count all autosomes: the chromosomes whose name is a number, optionally prefixed by 'chr' "
+        "(1, 2, ... or chr1, chr2, ...).",
+    )
+    size = bg_parser.add_mutually_exclusive_group(required=True)
+    size.add_argument(
+        "-r",
+        "--radius",
+        type=_int_at_least(0),
+        metavar="R",
+        help="Count the k-mer from R bases before to R bases after each position, i.e. k-mers of length 2R+1.",
+    )
+    size.add_argument(
+        "--before_after",
+        type=_int_at_least(0),
+        nargs=2,
+        metavar=("X", "Y"),
+        help="Count the k-mer from X bases before to Y bases after each position, i.e. k-mers of length X+Y+1.",
+    )
+    bg_parser.add_argument(
+        "--reverse_complement_method",
+        choices=REVERSE_COMPLEMENT_METHODS,
+        help='"none": count every k-mer unchanged. "middle": count the reverse complement if the base at the '
+        "position (the middle base with --radius, base X+1 with --before_after) is G or T. "
+        '"lexicographic": count the lexicographically smaller of the k-mer and its reverse complement. '
+        '"both": count both the k-mer and its reverse complement. '
+        'Default: "middle" with --radius and "none" with --before_after.',
+    )
+    bg_parser.add_argument("--include_zeros", action="store_true", help=INCLUDE_ZEROS_HELP)
+    return parser
+
+
+def _open_input(path: str, stack: ExitStack, parser: argparse.ArgumentParser) -> TextIO:
+    """Open an input file for reading: `-` is standard input and `.gz` files are decompressed."""
+    if path == "-":
+        return sys.stdin
+    try:
+        if path.endswith(".gz"):
+            return stack.enter_context(gzip.open(path, "rt", encoding="utf-8"))
+        return stack.enter_context(open(path, encoding="utf-8"))  # noqa: PTH123
+    except OSError as error:
+        parser.error(f"can't open {path}: {error.strerror}")
+
+
+def main(args: list[str] | None = None) -> int:
     """Run the main program.
 
     This function is executed when you type `kmer_counter` or `python -m kmer_counter`.
@@ -19,173 +183,65 @@ def main(args=None):
         args: Arguments passed from the command line.
 
     Returns:
-        An exit code.
+        An exit code: 0 on success and 1 if an input file is malformed. Usage
+        errors exit with code 2.
     """
-    parser = argparse.ArgumentParser(
-        prog="kmer_counter",
-        description="""
-        Count k-mers at SNVs, indel breakpoints or in genomic regions
-    """,
-    )
-    subparsers = parser.add_subparsers(dest="command", help="command. Must choose what kind of file you want to count.")
-    parser.add_argument("-V", "--version", action="store_true")
+    parser = get_parser()
+    opts = parser.parse_args(args)
 
-    snv_parser = subparsers.add_parser(
-        "snv",
-        description="""Count k-mers at SNVs.
-        The k-mer will be centered around the mutation base and if the reference base is G or T then the reverse_complement of the reference k-mer will be counted instead.
-        """,
-    )
-    snv_parser.add_argument("ref_genome", help="Reference genome in 2bit format", type=str)
-    snv_parser.add_argument(
-        "mutations",
-        type=argparse.FileType("r", encoding="utf-8"),
-        help="A vcf-like file with SNVs. First four columns should be: Chrom, pos, ref, alt. "
-        "Other columns are ignored. Non-SNV variants are ignored.",
-    )
-    snv_parser.add_argument(
-        "-r",
-        "--radius",
-        type=int,
-        metavar="R",
-        default=1,
-        help="Count the k-mer from R bases before a position to R bases "
-        "after a position. For each position in the inputfile.",
-    )
-
-    indel_parser = subparsers.add_parser("indel", description="Count k-mers at indels.")
-    indel_parser.add_argument("ref_genome", help="Reference genome in 2bit format", type=str)
-    indel_parser.add_argument(
-        "mutations",
-        type=argparse.FileType("r", encoding="utf-8"),
-        help="A sorted vcf-like file with indels. First four columns should be: Chrom, pos, ref, alt. "
-        "Other columns are ignored. Non-indel variants are ignored. Indels should be left-aligned.",
-    )
-    indel_parser.add_argument(
-        "type",
-        choices=["ins", "del_start", "del_end", "all", "del"],
-        help="What type of indel breakpoint do you want to count?",
-    )
-    indel_parser.add_argument(
-        "-r",
-        "--radius",
-        default=1,
-        type=int,
-        help="How many base pairs before indel_start_point or after indel_end_point should be included "
-        "as context annotation.",
-    )
-    indel_parser.add_argument(
-        "--sample",
-        action="store_true",
-        help="Randomly choose one of the possible positions instead of counting the expected (non integer) count for each possible position of an ambigously aligned indel.",
-    )
-    # indel_parser.add_argument('-v', '--verbose', action='store_true')
-
-    bg_parser = subparsers.add_parser("background", description="Count kmers in (regions of) a genome")
-    bg_parser.add_argument("ref_genome", type=str, help="Reference genome in 2bit format")
-    bg_parser.add_argument(
-        "--bed", type=str, help="bed-file describing regions that should be counted. May be gzipped."
-    )
-    # bg_parser.add_argument('--wig', type=str,
-    #    help='wig-file describing regions that should be counted. May be gzipped. '
-    #        'The context at a position will be weigthed by the value from the '
-    #        'wig-file at that position. The output counts will thus be floats '
-    #        'and not integers')
-    bg_parser.add_argument("--all_autosomes", action="store_true", help="All parts of the autosomes will be counted")
-    bg_parser.add_argument(
-        "-r",
-        "--radius",
-        type=int,
-        metavar="R",
-        help="Count the k-mer from R bases before a position to R bases "
-        "after a position. For each position in the inputfile.",
-    )
-    bg_parser.add_argument(
-        "--before_after",
-        type=int,
-        nargs=2,
-        metavar=("X", "Y"),
-        help="count the k-mer from X bases before a position to Y bases after a position. "
-        "For each position in the inputfile.",
-    )
-    bg_parser.add_argument(
-        "--reverse_complement_method",
-        type=str,
-        choices=["none", "middle", "lexicographic", "both"],
-        help='"none" means that alle k-mers are counted unchanged. "middle" means that the reverse complement of a k-mer is counted if the middle position is not a "A" or "C". "lexicographic" means that the reverse_complement is counted if it has a smaller lexicographic order. Default is "middle" if --radius option is used and "lexicographic" if --before_after is used.',
-    )
-
-    args = parser.parse_args(args)
-
-    if args.version:
-        from kmer_counter import __version__
+    if opts.version:
+        from kmer_counter import __version__  # noqa: PLC0415
 
         print("version:", __version__)
         print()
         return 0
 
-    if args.command not in ["snv", "indel", "background"]:
-        print("Error: must specify command.")
-        print()
-        parser.print_help()
-        return 0
+    if opts.command is None:
+        parser.error("a command is required: snv, indel or background")
 
-    if "ref_genome" not in args:
-        print("Error: ref_genome (as 2bit file) must be specified")
-        print()
-        parser.print_help()
-        return 0
+    if not os.path.isfile(opts.ref_genome):  # noqa: PTH113
+        parser.error(f"2bit file not found: {opts.ref_genome}")
+    try:
+        tb = py2bit.open(opts.ref_genome)
+    except RuntimeError:
+        parser.error(f"can't read 2bit file: {opts.ref_genome}")
 
-    tb = py2bit.open(args.ref_genome)
-    input_file = None  # the input file opened below, closed after counting
+    source = opts.ref_genome  # the file named in error messages
+    with ExitStack() as stack:
+        stack.callback(tb.close)
+        try:
+            if opts.command == "indel":
+                source = opts.mutations
+                mutations = _open_input(opts.mutations, stack, parser)
+                rng = random.Random(opts.seed)  # noqa: S311
+                kmer_count = count_indels(mutations, tb, opts.type, opts.radius, opts.sample, rng=rng)
+                kmer_length, method, focal = 2 * opts.radius, "none", 0
+            elif opts.command == "snv":
+                source = opts.mutations
+                dreader = PosReader(_open_input(opts.mutations, stack, parser), tb)
+                kmer_count = count_non_indels(tb, dreader, opts.radius, opts.radius, "middle")
+                kmer_length, method, focal = 2 * opts.radius + 1, "middle", opts.radius
+            else:  # background
+                if opts.radius is not None:
+                    before = after = opts.radius
+                    method = opts.reverse_complement_method or "middle"
+                else:
+                    before, after = opts.before_after
+                    method = opts.reverse_complement_method or "none"
+                if opts.bed is not None:
+                    source = opts.bed
+                    dreader = BedReader(_open_input(opts.bed, stack, parser))
+                else:
+                    dreader = AllAutoReader(tb)
+                kmer_count = count_non_indels(tb, dreader, before, after, method)
+                kmer_length, focal = before + after + 1, before
+        except InputFormatError as error:
+            print(f"kmer_counter: error: {source}: {error}", file=sys.stderr)
+            return 1
 
-    if args.command == "indel":
-        input_file = args.mutations
-        kmer_count = count_indels(args.mutations, tb, args.type, args.radius, args.sample)
-    elif args.command == "snv":
-        input_file = args.mutations
-        dreader = PosReader(args.mutations, tb)
-        kmer_count = count_non_indels(tb, dreader, args.radius, args.radius, "middle")
-    elif args.command == "background":
-        if args.radius is None == args.before_after is None:
-            raise Exception("Either the --radius or the --before_after option should be used (not both).")
-        if args.radius is not None:
-            assert args.radius > 0
-            before = args.radius
-            after = args.radius
-            if args.reverse_complement_method is None:
-                args.reverse_complement_method = "middle"
-        else:
-            before, after = args.before_after
-            assert before >= 0
-            assert after >= 0
-            if args.reverse_complement_method is None:
-                args.reverse_complement_method = "none"
-
-        if args.bed is not None:
-            if args.all_autosomes:
-                raise Exception("Either --bed or--all_autosomes option should be used. Not both.")
-            if args.bed.endswith(".bed.gz"):
-                input_file = gzip.open(args.bed, "rt", encoding="utf-8")
-                dreader = BedReader(input_file)
-            elif args.bed.endswith(".bed"):
-                input_file = open(args.bed, encoding="utf-8")
-                dreader = BedReader(input_file)
-            elif args.bed == "-":
-                dreader = BedReader(sys.stdin)
-            else:
-                raise Exception('bed file should end with ".bed" or ".bed.gz"')
-        elif args.all_autosomes:
-            dreader = AllAutoReader(tb)
-        else:
-            raise Exception("Either --bed or--all_autosomes option should be used")
-        kmer_count = count_non_indels(tb, dreader, before, after, args.reverse_complement_method)
-
-    # All input has been read at this point, so close the input file (but leave standard input open).
-    if input_file is not None and input_file is not sys.stdin:
-        input_file.close()
-
-    for x in kmer_count:
-        print(x, kmer_count[x])
-
+    if opts.include_zeros:
+        for kmer in possible_kmers(kmer_length, method, focal):
+            kmer_count[kmer] += 0
+    for kmer in sorted(kmer_count):
+        print(kmer, kmer_count[kmer])
     return 0

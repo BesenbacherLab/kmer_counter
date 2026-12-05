@@ -1,100 +1,160 @@
+"""Helper functions for DNA sequences, indel breakpoints and warnings."""
+
+from __future__ import annotations
+
+import itertools
 import sys
+from typing import TYPE_CHECKING
 
-complement = str.maketrans("ATCGN", "TAGCN")
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+complement = str.maketrans("ACGTNacgtn", "TGCANtgcan")
 
 
-def reverse_complement(s):
-    """Reverse complement
+class BadContextError(ValueError):
+    """Raised when the sequence context around a position can't be used."""
+
+
+def warn(*args: object) -> None:
+    """Print a warning to standard error.
 
     Args:
-        s (str): input string should contain only A,C,G or T
+        *args: Objects to print after the word "Warning.".
+    """
+    print("Warning.", *args, file=sys.stderr)  # noqa: T201
+
+
+def reverse_complement(s: str) -> str:
+    """Reverse complement a DNA sequence.
+
+    Args:
+        s: DNA sequence. Upper- and lowercase A, C, G, T and N are complemented
+            (the case is kept); other characters are left unchanged.
 
     Returns:
-        str: reverse complement of input
+        The reverse complement of `s`.
     """
     return s.translate(complement)[::-1]
 
 
-def get_indel_contexts(chrom, pos, radius, tb):
-    """Get sequence context around an indel breakpoint
+def possible_kmers(k: int, reverse_complement_method: str = "none", focal: int = 0) -> Iterator[str]:
+    """Generate all k-mers that can occur in the output for a reverse complement method.
 
     Args:
-        chrom (str): chromosome
-        pos (int): position
-        radius (int): flank
-        tb: TwoBit object
+        k: Length of the k-mers.
+        reverse_complement_method: "none", "both", "middle" or "lexicographic"
+            (see `count_non_indels`).
+        focal: Index of the focal base, used by the "middle" method.
+
+    Yields:
+        The k-mers in lexicographic order.
+    """
+    for bases in itertools.product("ACGT", repeat=k):
+        kmer = "".join(bases)
+        if reverse_complement_method == "middle" and kmer[focal] not in "AC":
+            continue
+        if reverse_complement_method == "lexicographic" and kmer > reverse_complement(kmer):
+            continue
+        yield kmer
+
+
+def get_indel_contexts(chrom: str, pos: int, radius: int, tb: object) -> tuple[str, str]:
+    """Get the sequence context around an indel breakpoint.
+
+    Args:
+        chrom: Chromosome.
+        pos: 0-based position of the breakpoint. The breakpoint lies between
+            base `pos - 1` and base `pos`.
+        radius: Number of bases to include on each side of the breakpoint.
+            Must be at least 1.
+        tb: py2bit TwoBit object.
 
     Raises:
-        Exception: If context contains 'N' or length is smaller than expected
+        ValueError: If `radius` is smaller than 1.
+        BadContextError: If the context extends beyond the chromosome or contains N.
 
     Returns:
-        (str,str): context and reverse complement of context.
+        The context (of length `2 * radius`) and its reverse complement.
     """
+    if radius < 1:
+        raise ValueError(f"radius must be at least 1, got {radius}")
+    chrom_length = tb.chroms(chrom)
+    if chrom_length is None:
+        raise BadContextError(f"chromosome {chrom} is not in the 2bit file")
+    if pos - radius < 0 or pos + radius > chrom_length:
+        raise BadContextError("context extends beyond the chromosome")
     context = tb.sequence(chrom, pos - radius, pos + radius)
-    if "N" in context or len(context) < radius * 2:
-        raise Exception("bad_context")
-    context2 = reverse_complement(context)
-    return (context, context2)
+    if "N" in context:
+        raise BadContextError("context contains N")
+    return context, reverse_complement(context)
 
 
-def get_possible_indel_pos(chrom, pos, ref, alt, tb, buffer=50):
-    """Get list with possible positions of an indel
-    This method assumes that the indel is left aligned.
-    But does not check if that is true.
+def get_possible_indel_pos(  # noqa: PLR0917
+    chrom: str,
+    pos: int,
+    ref: str,
+    alt: str,
+    tb: object,
+    buffer: int = 50,
+) -> list[tuple[int, str]] | None:
+    """Get all possible positions of an ambiguously aligned indel.
+
+    The indel must be left-aligned and written with one anchor base, so either
+    `ref` or `alt` has length 1 and they start with the same base. Left
+    alignment is assumed, not checked.
 
     Args:
-        chrom (str): chromosome
-        pos (int): position
-        ref (str): reference base
-        alt (str): alternative base
-        tb (): TwoBit object
-        buffer (int, optional): Number of upstream bases to read. Defaults to 50.
-            If it turns out to be to small it will automatically be increased.
+        chrom: Chromosome.
+        pos: 1-based position of the anchor base (as in VCF files).
+        ref: Reference allele.
+        alt: Alternative allele.
+        tb: py2bit TwoBit object.
+        buffer: Number of downstream bases to read. It is increased
+            automatically if it turns out to be too small.
+
+    Raises:
+        ValueError: If the variant is not an indel with a single shared anchor base,
+            or the chromosome is not in the 2bit file.
 
     Returns:
-        list of int: all possible positions of the indel
+        A list of `(breakpoint, inserted_or_deleted_sequence)` tuples, one for each
+        possible position, where `breakpoint` is the 0-based position of the first
+        base after the breakpoint. `None` if the deleted bases don't match the
+        reference genome.
     """
+    if len(ref) == len(alt):
+        raise ValueError(f"not an indel: {ref} > {alt}")
+    if min(len(ref), len(alt)) != 1 or ref[0] != alt[0]:
+        raise ValueError(f"indel must have a single shared anchor base: {ref} > {alt}")
     if buffer <= len(alt) + len(ref):
         return get_possible_indel_pos(chrom, pos, ref, alt, tb, buffer * 2)
 
-    # long_seq og short_seq starts at the first position not shared between
-    # alt og ref
-    if len(ref) > len(alt):  # This variant is a deletion
-        assert len(alt) == 1
-        assert ref[0] == alt
-        # print(chrom, pos, ref, alt)
-        long_seq = tb.sequence(chrom, pos, pos + buffer)  # Reference sequence
-        # print(long_seq)
-        # print(long_seq[:len(ref)-1],ref[1:])
-        # print(tb.sequence(chrom, pos-1, pos))
+    chrom_length = tb.chroms(chrom)
+    if chrom_length is None:
+        raise ValueError(f"chromosome {chrom} is not in the 2bit file")
+    # Reference sequence after the anchor base (shorter at the end of the chromosome).
+    end = min(pos + buffer, chrom_length)
+    downstream = tb.sequence(chrom, pos, end) if end > pos else ""
+
+    # long_seq and short_seq start at the first position not shared between alt and ref.
+    if len(ref) > len(alt):  # Deletion
+        long_seq = downstream  # Reference sequence
         if long_seq[: len(ref) - 1] != ref[1:]:
-            print(f"WARNING. Reference does not match: {chrom} {pos} {ref} {alt}", file=sys.stderr)
-            print(f"ref according to mutations file: {ref}", file=sys.stderr)
-            oref = tb.sequence(chrom, pos - 1, pos + len(ref) - 1)
-            print(f"ref according to 2bit file: {oref}", file=sys.stderr)
-            print("Skipping variant.", file=sys.stderr)
+            oref = tb.sequence(chrom, pos - 1, min(pos + len(ref) - 1, chrom_length))
+            warn(f"Reference does not match 2bit file: {chrom} {pos} {ref} {alt}. Ref according to 2bit file: {oref}")
             return None
-        # assert(long_seq[:len(ref)-1] == ref[1:])
         short_seq = long_seq[len(ref) - 1 :]  # Alternative sequence
-        i = 0
-    elif len(ref) < len(alt):  # This variant is an Insertion
-        assert len(ref) == 1
-        assert ref == alt[0]
-        short_seq = tb.sequence(chrom, pos, pos + buffer)  # Reference seqeunce
-        long_seq = alt[1:] + short_seq  # Alternative seqeunce
-        i = 0
-    else:
-        assert False
-    L = []
+    else:  # Insertion
+        short_seq = downstream  # Reference sequence
+        long_seq = alt[1:] + short_seq  # Alternative sequence
+
+    positions = []
     len_diff = len(long_seq) - len(short_seq)
-    assert short_seq[:i] == long_seq[:i] and short_seq[i:] == long_seq[i + len_diff :]
-    while True:
-        # print("prefixes = ", short_seq[:i], long_seq[:i])
-        # print("suffix = ", short_seq[i:], long_seq[i+len_diff:])
-        if short_seq[:i] == long_seq[:i] and short_seq[i:] == long_seq[i + len_diff :]:
-            L.append((i + pos, long_seq[i : i + len_diff]))
-            i += 1
-            if i + len_diff >= buffer:
-                return get_possible_indel_pos(chrom, pos, ref, alt, tb, buffer * 2)
-        else:
-            return L
+    i = 0
+    while short_seq[:i] == long_seq[:i] and short_seq[i:] == long_seq[i + len_diff :]:
+        positions.append((i + pos, long_seq[i : i + len_diff]))
+        i += 1
+        if i + len_diff >= buffer:
+            return get_possible_indel_pos(chrom, pos, ref, alt, tb, buffer * 2)
+    return positions

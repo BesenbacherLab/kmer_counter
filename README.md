@@ -18,47 +18,89 @@ With [`pipx`](https://github.com/pipxproject/pipx):
 pipx install kmer_counter
 ```
 
-## Usage 
+## Usage
+
+### Input files
+
+**Positions files** (used by `snv` and `indel`) are whitespace-separated text files where the first four columns are: chromosome, position, reference allele and alternative allele. **Positions are 1-based**, so the first base of a chromosome has position 1. For example:
+
+```
+chr1  1000000  A  G
+chr1  1000200  G  C
+chr1  1000300  A  T
+chr1  1000500  C  G
+```
+
+Additional columns, empty lines and lines starting with "#" are ignored. The reference allele must match the reference genome; variants where it doesn't are skipped with a warning.
+
+VCF files can't be used directly, because their third column is the variant ID. Convert them first, for example with [bcftools](https://samtools.github.io/bcftools/):
+```bash
+bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\n' {variants}.vcf.gz > {variants}.txt
+```
+kmer_counter stops with an error if it sees a VCF header line (`#CHROM POS ID ...`).
+
+**BED files** (used by `background`) use 0-based, half-open coordinates, as usual for BED files. The intervals must not overlap; kmer_counter stops with an error if they do. Overlapping intervals can be merged with `bedtools merge`. Empty lines and lines starting with "#", "track" or "browser" are ignored.
+
+Positions files and BED files may be gzipped (if the name ends in `.gz`), and `-` reads from standard input.
+
+**Reference genomes** must be in 2bit format. 2bit files can be downloaded from
+`https://hgdownload.cse.ucsc.edu/goldenpath/{genome}/bigZips/{genome}.2bit`, where `{genome}` is a valid UCSC genome assembly name (for example "hg38").
 
 ### Counting k-mers at SNVs
-To count the 3-mers at SNVs do:
+To count the 3-mers at the SNVs in a positions file:
 ```bash
 kmer_counter snv {genome}.2bit {snv_file}
 ```
-Where the `{snv_file}` should be a vcf-like text file where the first four columns are: Chromosome, Position, Ref_Allele, Alt_Allele. Fx:
-
-```
-chr1  1000000  A G
-chr1  1000200  G C
-chr1  1000300  A T
-chr1  1000500  C G
-```
-Comments or header lines starting with "#" are allowed and will be ignored and any additional columns are also allowed but ignored. So a vcf file is also a valid input file.
-The Ref_Allele column should match the reference genome provided by the 2bit file. 2bit files can be downloaded from:
-`https://hgdownload.cse.ucsc.edu/goldenpath/{genome}/bigZips/{genome}.2bit` where `{genome}` is a valid UCSC genome assembly name (fx. "hg38").
+The k-mer is centred on the SNV, and `--radius R` (default 1) sets how many bases are included on each side, so the k-mers have length 2R+1. If the reference base is G or T, the reverse complement of the k-mer is counted, so the middle base of every counted k-mer is A or C. Variants that are not SNVs are ignored with a warning.
 
 ### Counting k-mers in genomic regions
-To count all 5-mers in a bed file called {regions}.bed do:
+To count all 5-mers in a BED file called `{regions}.bed`:
+```bash
+kmer_counter background --bed {regions}.bed --radius 2 {genome}.2bit
 ```
-kmer_counter background --bed {regions}.bed -radius 2 {genome}.2bit
-```
-By default all k-mers where the middle base is not A or C will be reverse complemented before being counted. This behaviour can be changed using the "--reverse_complement_method".
-If we instead wants to count 4-mers, we can use the "--before_after" option: 
-```
+Instead of `--bed`, `--all_autosomes` counts all autosomes, meaning all chromosomes whose name is a number, optionally prefixed by "chr" (1, 2, ... or chr1, chr2, ...).
+
+With `--radius R`, the k-mers have length 2R+1. To count k-mers that are not centred on the position, use `--before_after X Y` instead, which counts from X bases before to Y bases after each position (k-mers of length X+Y+1). For example, to count 4-mers:
+```bash
 kmer_counter background --bed {regions}.bed --before_after 2 1 {genome}.2bit
 ```
-When this option is used the default is not to reverse complement any of the k-mers but count all.
+
+How k-mers are reverse complemented is set with `--reverse_complement_method`:
+
+| Method | What is counted |
+|---|---|
+| `none` | Every k-mer unchanged. Default with `--before_after`. |
+| `middle` | The reverse complement if the base at the position is G or T. This is the middle base with `--radius`, and base X+1 with `--before_after`. Default with `--radius`. |
+| `lexicographic` | The lexicographically smaller of the k-mer and its reverse complement. |
+| `both` | Both the k-mer and its reverse complement. |
 
 ### Counting k-mers at indels
-To count one of the possible insertion breakpoint 4-mer for each insertion in a vcf-like file with variants do:
-```
+To count the insertion breakpoint 4-mers for each insertion in a positions file:
+```bash
 kmer_counter indel -r 2 --sample {genome}.2bit {variants} ins
 ```
 And for deletion start breakpoints:
-```
+```bash
 kmer_counter indel -r 2 --sample {genome}.2bit {variants} del_start
 ```
-This will produce 2 counts for each deletion; one for the start breakpoint and one for the reverse complement at the k-mer at end breakpoint.
+This will produce 2 counts for each deletion; one for the start breakpoint and one for the reverse complement of the k-mer at the end breakpoint.
+
+The k-mers are centred on the breakpoint, and `--radius R` (default 1) sets how many bases are included on each side, so the k-mers have length 2R. The breakpoint types are `ins` (insertions), `del_start` and `del_end` (the start or end breakpoint of deletions), `del` (both deletion breakpoints) and `all`.
+
+Indels must be left-aligned (as produced by, for example, `bcftools norm`). An indel in a repeat can often be placed at several positions. By default every possible position gets a fraction of the count, so the counts are not integers. With `--sample`, one of the possible positions is chosen at random instead. Use `--seed` to make the random choices reproducible. Variants that are not indels, and complex variants, are ignored with a warning.
+
+### Output
+The counts are written to standard output, one k-mer per line, sorted by k-mer:
+```
+ACA 12
+ACC 7
+...
+```
+Only k-mers that were seen are written, unless `--include_zeros` is used; then every possible k-mer is written, with count 0 for those that were not seen.
+
+Positions whose k-mer would extend beyond the end of a chromosome, or contains an N, are skipped without a warning. Warnings about skipped variants (reference mismatches, unknown chromosomes, non-SNVs etc.) are written to standard error.
+
+The exit code is 0 on success, 1 if an input file is malformed (for example overlapping BED intervals) and 2 for usage errors (for example a missing file or invalid option).
 
 
 ## Development
