@@ -137,14 +137,16 @@ def count_non_indels(
 ) -> defaultdict[str, int]:
     """Count the k-mers around single positions.
 
-    Positions whose k-mer would extend beyond the chromosome, or contains N,
+    Each position is counted as many times as its weight. Positions whose k-mer
+    would extend beyond the chromosome, or contains N,
     are skipped. Positions on chromosomes that are not in the 2bit file are
     skipped with one warning per chromosome.
 
     Args:
         tb: py2bit TwoBit object.
         dreader: Iterable of `(chrom, 0-based position, weight)` tuples, such as
-            `PosReader`, `BedReader` or `AllAutoReader`. The weight is not used yet.
+            `PosReader`, `BedReader`, `BedGraphReader` or `AllAutoReader`. The
+            weight is the number of times the position is counted.
         before: Number of bases before the position to include.
         after: Number of bases after the position to include.
         reverse_complement_method: "none" counts every k-mer unchanged. "middle"
@@ -169,7 +171,7 @@ def count_non_indels(
     kmer_count = defaultdict(int)
     chroms = tb.chroms()
     unknown_chroms = set()
-    for chrom, pos, _weight in dreader:
+    for chrom, pos, weight in dreader:
         if chrom not in chroms:
             if chrom not in unknown_chroms:
                 warn(f"Chromosome {chrom} is not in the 2bit file. Positions on it are ignored.")
@@ -185,6 +187,6 @@ def count_non_indels(
         elif reverse_complement_method == "lexicographic":
             context = min(context, reverse_complement(context))
         elif reverse_complement_method == "both":
-            kmer_count[reverse_complement(context)] += 1
-        kmer_count[context] += 1
+            kmer_count[reverse_complement(context)] += weight
+        kmer_count[context] += weight
     return kmer_count

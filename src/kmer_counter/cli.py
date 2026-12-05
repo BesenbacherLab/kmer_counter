@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, TextIO
 import py2bit
 
 from kmer_counter.counters import BREAKPOINT_TYPES, REVERSE_COMPLEMENT_METHODS, count_indels, count_non_indels
-from kmer_counter.readers import AllAutoReader, BedReader, InputFormatError, PosReader
+from kmer_counter.readers import AllAutoReader, BedGraphReader, BedReader, InputFormatError, PosReader
 from kmer_counter.utils import possible_kmers
 
 if TYPE_CHECKING:
@@ -117,16 +117,24 @@ def get_parser() -> argparse.ArgumentParser:
     bg_parser = subparsers.add_parser(
         "background",
         help="Count k-mers in (regions of) a genome.",
-        description="Count k-mers in (regions of) a genome. Choose the regions with --bed or --all_autosomes, "
-        "and the k-mer size with --radius or --before_after.",
+        description="Count k-mers in (regions of) a genome. Choose the regions with --bed, --bedgraph or "
+        "--all_autosomes, and the k-mer size with --radius or --before_after.",
     )
     bg_parser.add_argument("ref_genome", help="Reference genome in 2bit format.")
     regions = bg_parser.add_mutually_exclusive_group(required=True)
     regions.add_argument(
         "--bed",
         help="BED file with the regions to count (- for standard input; may be gzipped). Coordinates are "
-        "0-based and half-open, and the intervals must not overlap. Empty lines and lines starting with "
-        "'#', 'track' or 'browser' are ignored.",
+        "0-based and half-open. The intervals must not overlap and the file must be sorted "
+        "(sort -k1,1 -k2,2n). Empty lines and lines starting with '#', 'track' or 'browser' are ignored.",
+    )
+    regions.add_argument(
+        "--bedgraph",
+        help="bedGraph file (chromosome, start, end, value) with non-negative integer values (- for standard "
+        "input; may be gzipped). Each position is counted as many times as its value, and positions that are "
+        "not in the file are not counted. Coordinates are 0-based and half-open. The intervals must not "
+        "overlap and the file must be sorted (sort -k1,1 -k2,2n). Empty lines and lines starting with '#', "
+        "'track' or 'browser' are ignored.",
     )
     regions.add_argument(
         "--all_autosomes",
@@ -231,6 +239,9 @@ def main(args: list[str] | None = None) -> int:
                 if opts.bed is not None:
                     source = opts.bed
                     dreader = BedReader(_open_input(opts.bed, stack, parser))
+                elif opts.bedgraph is not None:
+                    source = opts.bedgraph
+                    dreader = BedGraphReader(_open_input(opts.bedgraph, stack, parser))
                 else:
                     dreader = AllAutoReader(tb)
                 kmer_count = count_non_indels(tb, dreader, before, after, method)

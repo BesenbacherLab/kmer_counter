@@ -73,17 +73,46 @@ def test_snv(capsys):
     assert parse_output(out) == res
 
 
+# 3-mer counts in tests/data/bg_test.bed, counted independently by slicing the sequence of the intervals.
+BACKGROUND_COUNTS = {
+    "AAA": 7, "AAC": 3, "AAG": 3, "AAT": 4, "ACA": 1, "ACC": 8, "ACG": 2, "ACT": 3,
+    "CAA": 4, "CAC": 8, "CAG": 6, "CAT": 1, "CCA": 9, "CCC": 7, "CCG": 5, "CCT": 8,
+    "GAA": 1, "GAC": 2, "GAG": 6, "GAT": 4, "GCA": 4, "GCC": 11, "GCG": 5, "GCT": 5,
+    "TAA": 4, "TAC": 1, "TAG": 5, "TAT": 1, "TCA": 5, "TCC": 4, "TCT": 4,
+}  # fmt: skip
+
+
 def test_background(capsys):
-    # Counted independently by slicing the sequence of the three (non-overlapping) intervals.
-    res = {
-        "AAA": 7, "AAC": 3, "AAG": 3, "AAT": 4, "ACA": 1, "ACC": 8, "ACG": 2, "ACT": 3,
-        "CAA": 4, "CAC": 8, "CAG": 6, "CAT": 1, "CCA": 9, "CCC": 7, "CCG": 5, "CCT": 8,
-        "GAA": 1, "GAC": 2, "GAG": 6, "GAT": 4, "GCA": 4, "GCC": 11, "GCG": 5, "GCT": 5,
-        "TAA": 4, "TAC": 1, "TAG": 5, "TAT": 1, "TCA": 5, "TCC": 4, "TCT": 4,
-    }  # fmt: skip
     code, out, _ = run(capsys, ["background", TEST_2BIT, "--bed", BED_FILE, "-r1"])
     assert code == 0
-    assert parse_output(out) == res
+    assert parse_output(out) == BACKGROUND_COUNTS
+
+
+def test_background_bedgraph(capsys, tmp_path):
+    bed_lines = (DATA_DIR / "bg_test.bed").read_text().splitlines()
+    bedgraph = tmp_path / "weights.bedgraph"
+    # The same intervals as bg_test.bed: with value 1 the counts are the same, with value 3 three times higher.
+    for value, factor in [("1", 1), ("3", 3)]:
+        bedgraph.write_text("track type=bedGraph\n" + "".join(f"{line} {value}\n" for line in bed_lines))
+        code, out, _ = run(capsys, ["background", TEST_2BIT, "--bedgraph", str(bedgraph), "-r1"])
+        assert code == 0
+        assert parse_output(out) == {kmer: count * factor for kmer, count in BACKGROUND_COUNTS.items()}
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("chr1:1012200-1012400 10 20 1.5\n", "non-negative integer"),
+        ("chr1:1012200-1012400 50 60 1\nchr1:1012200-1012400 10 20 1\n", "not sorted"),
+    ],
+)
+def test_background_rejects_bad_bedgraph(capsys, tmp_path, text, message):
+    bedgraph = tmp_path / "bad.bedgraph"
+    bedgraph.write_text(text)
+    code, out, err = run(capsys, ["background", TEST_2BIT, "--bedgraph", str(bedgraph), "-r1"])
+    assert code == 1
+    assert out == ""
+    assert message in err
 
 
 def test_background_gzipped_bed_and_stdin(capsys, tmp_path, monkeypatch):
@@ -97,13 +126,20 @@ def test_background_gzipped_bed_and_stdin(capsys, tmp_path, monkeypatch):
     assert run(capsys, ["background", TEST_2BIT, "--bed", "-", "-r1"])[1] == expected
 
 
-def test_background_rejects_overlapping_bed(capsys, tmp_path):
-    bed = tmp_path / "overlap.bed"
-    bed.write_text("chr1:1012200-1012400 10 20\nchr1:1012200-1012400 15 30\n")
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("chr1:1012200-1012400 10 20\nchr1:1012200-1012400 15 30\n", "overlap"),
+        ("chr1:1012200-1012400 50 60\nchr1:1012200-1012400 10 20\n", "not sorted"),
+    ],
+)
+def test_background_rejects_overlapping_or_unsorted_bed(capsys, tmp_path, text, message):
+    bed = tmp_path / "bad.bed"
+    bed.write_text(text)
     code, out, err = run(capsys, ["background", TEST_2BIT, "--bed", str(bed), "-r1"])
     assert code == 1
     assert out == ""
-    assert "overlap" in err
+    assert message in err
 
 
 @pytest.mark.parametrize(
@@ -113,6 +149,7 @@ def test_background_rejects_overlapping_bed(capsys, tmp_path):
         ["--bed", BED_FILE, "-r1", "--before_after", "1", "1"],  # both
         ["-r1"],  # neither --bed nor --all_autosomes
         ["-r1", "--bed", BED_FILE, "--all_autosomes"],  # both
+        ["-r1", "--bed", BED_FILE, "--bedgraph", BED_FILE],
         ["--bed", BED_FILE, "-r", "-1"],
         ["--bed", BED_FILE, "--before_after", "1", "-1"],
     ],

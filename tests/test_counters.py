@@ -7,7 +7,7 @@ from collections import Counter
 import pytest
 
 from kmer_counter.counters import count_indels, count_non_indels
-from kmer_counter.readers import BedReader
+from kmer_counter.readers import BedGraphReader, BedReader
 from kmer_counter.utils import reverse_complement
 
 # chr1: a CA repeat after the G at position 5 (1-based), so insertions and deletions of AC are ambiguous.
@@ -47,6 +47,20 @@ def test_count_non_indels_matches_naive_count(open_genome, method, before, after
     result = count_non_indels(tb, reader, before, after, method)
     assert result == naive_count(seqs, intervals, before, after, method)
     assert all(len(kmer) == before + after + 1 for kmer in result)
+
+
+@pytest.mark.parametrize("method", ["none", "middle", "lexicographic", "both"])
+def test_count_non_indels_with_bedgraph_weights_matches_naive_count(open_genome, method):
+    rng = random.Random(method)  # noqa: S311
+    seqs = {f"chr{i}": "".join(rng.choice("ACGTN" if i == 2 else "ACGT") for _ in range(60)) for i in (1, 2)}
+    tb = open_genome(seqs)
+    intervals = [("chr1", 0, 7, 3), ("chr1", 7, 20, 0), ("chr1", 25, 60, 2), ("chr2", 0, 60, 5)]
+    reader = BedGraphReader(io.StringIO("".join(f"{c} {s} {e} {v}\n" for c, s, e, v in intervals)))
+    expected = Counter()
+    for chrom, start, end, value in intervals:
+        for kmer, count in naive_count(seqs, [(chrom, start, end)], 1, 1, method).items():
+            expected[kmer] += count * value
+    assert count_non_indels(tb, reader, 1, 1, method) == {k: v for k, v in expected.items() if v}
 
 
 def test_count_non_indels_warns_once_per_unknown_chromosome(open_genome, capsys):

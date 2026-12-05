@@ -39,9 +39,13 @@ bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\n' {variants}.vcf.gz > {variants}.tx
 ```
 kmer_counter stops with an error if it sees a VCF header line (`#CHROM POS ID ...`).
 
-**BED files** (used by `background`) use 0-based, half-open coordinates, as usual for BED files. The intervals must not overlap; kmer_counter stops with an error if they do. Overlapping intervals can be merged with `bedtools merge`. Empty lines and lines starting with "#", "track" or "browser" are ignored.
+**BED files** (used by `background --bed`) use 0-based, half-open coordinates, as usual for BED files. Empty lines and lines starting with "#", "track" or "browser" are ignored.
 
-Positions files and BED files may be gzipped (if the name ends in `.gz`), and `-` reads from standard input.
+**bedGraph files** (used by `background --bedgraph`) have four columns: chromosome, start, end and value, with the same coordinates as BED files. The values must be non-negative integers ("3.0" is accepted as 3).
+
+BED and bedGraph files are read line by line instead of being loaded into memory, so they must be **sorted**: all intervals on a chromosome together and ordered by start, as `sort -k1,1 -k2,2n` does (the order of the chromosomes doesn't matter). The intervals must not overlap. kmer_counter stops with an error, without writing any counts, if a file is not sorted or has overlapping intervals. Overlapping BED intervals can be merged with `bedtools merge`.
+
+Positions files, BED files and bedGraph files may be gzipped (if the name ends in `.gz`), and `-` reads from standard input.
 
 **Reference genomes** must be in 2bit format. 2bit files can be downloaded from
 `https://hgdownload.cse.ucsc.edu/goldenpath/{genome}/bigZips/{genome}.2bit`, where `{genome}` is a valid UCSC genome assembly name (for example "hg38").
@@ -59,6 +63,15 @@ To count all 5-mers in a BED file called `{regions}.bed`:
 kmer_counter background --bed {regions}.bed --radius 2 {genome}.2bit
 ```
 Instead of `--bed`, `--all_autosomes` counts all autosomes, meaning all chromosomes whose name is a number, optionally prefixed by "chr" (1, 2, ... or chr1, chr2, ...).
+
+To count each position a different number of times, give a bedGraph file with `--bedgraph` instead of `--bed`. Each position is counted as many times as its value, and positions that are not in the file (or have value 0) are not counted:
+```bash
+kmer_counter background --bedgraph {weights}.bedgraph --radius 2 {genome}.2bit
+```
+This gives the right denominator when mutations are pooled from samples where different parts of the genome could be called. If the value of each position is the number of samples in which a mutation there could have been detected, the background counts match the pooled mutation counts. With one BED file of callable regions per sample, `bedtools multiinter` makes such a bedGraph:
+```bash
+bedtools multiinter -i sample1.bed sample2.bed sample3.bed | cut -f1-4 > callable.bedgraph
+```
 
 With `--radius R`, the k-mers have length 2R+1. To count k-mers that are not centred on the position, use `--before_after X Y` instead, which counts from X bases before to Y bases after each position (k-mers of length X+Y+1). For example, to count 4-mers:
 ```bash

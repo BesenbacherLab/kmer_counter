@@ -6,16 +6,18 @@ import pytest
 
 from kmer_counter.readers import (
     AllAutoReader,
+    BedGraphReader,
     BedReader,
     InputFormatError,
     PosReader,
     read_bed_intervals,
+    read_bedgraph_intervals,
     read_variants,
 )
 
 
 def bed(text):
-    return read_bed_intervals(io.StringIO(text))
+    return list(read_bed_intervals(io.StringIO(text)))
 
 
 def test_bed_ignores_headers_and_blank_lines():
@@ -31,15 +33,19 @@ def test_bed_allows_adjacent_intervals_and_same_coordinates_on_other_chromosomes
     assert bed("chr1 0 5\nchr1 5 10\nchr2 0 5\n") == [("chr1", 0, 5), ("chr1", 5, 10), ("chr2", 0, 5)]
 
 
-def test_bed_keeps_file_order():
-    assert bed("chr2 0 5\nchr1 10 20\nchr1 0 5\n") == [("chr2", 0, 5), ("chr1", 10, 20), ("chr1", 0, 5)]
+def test_bed_allows_any_chromosome_order():
+    assert bed("chr2 0 5\nchr10 3 4\nchr1 0 5\nchr1 10 20\n") == [
+        ("chr2", 0, 5),
+        ("chr10", 3, 4),
+        ("chr1", 0, 5),
+        ("chr1", 10, 20),
+    ]
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        "chr1 0 10\nchr1 9 20\n",  # sorted
-        "chr1 50 60\nchr2 0 100\nchr1 0 51\n",  # unsorted
+        "chr1 0 10\nchr1 9 20\n",  # partial overlap
         "chr1 0 100\nchr1 10 20\n",  # contained
         "chr1 0 10\nchr1 0 10\n",  # duplicated
     ],
@@ -50,8 +56,31 @@ def test_bed_rejects_overlapping_intervals(text):
 
 
 def test_bed_overlap_error_names_the_lines():
-    with pytest.raises(InputFormatError, match=r"chr1 0 10 \(line 1\) and chr1 5 20 \(line 3\)"):
-        bed("chr1 0 10\nchr2 0 10\nchr1 5 20\n")
+    with pytest.raises(
+        InputFormatError,
+        match=r"chr1 0 10 \(line 2\) and chr1 5 20 \(line 3\) overlap.*bedtools merge",
+    ):
+        bed("track name=test\nchr1 0 10\nchr1 5 20\n")
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("chr1 10 20\nchr1 0 5\n", "line 2: the intervals on chr1 are not sorted by start"),
+        ("chr1 0 5\nchr2 0 5\nchr1 10 20\n", "line 3: the intervals on chr1 are not all together"),
+    ],
+)
+def test_bed_rejects_unsorted_files(text, message):
+    with pytest.raises(InputFormatError, match=message):
+        bed(text)
+
+
+def test_bed_is_read_lazily():
+    # Intervals before an error are yielded before the error is raised, so nothing is held in memory.
+    intervals = read_bed_intervals(io.StringIO("chr1 0 5\nchr1 3 8\n"))
+    assert next(intervals) == ("chr1", 0, 5)
+    with pytest.raises(InputFormatError, match="overlap"):
+        next(intervals)
 
 
 @pytest.mark.parametrize("text", ["chr1 5 3\n", "chr1 -1 3\n", "chr1 a 3\n", "chr1 3\n"])
@@ -114,3 +143,45 @@ def test_all_auto_reader_without_autosomes(open_genome):
     tb = open_genome({"chrX": "ACGT"})
     with pytest.raises(InputFormatError, match="no autosomes"):
         AllAutoReader(tb)
+
+
+def bedgraph(text):
+    return list(read_bedgraph_intervals(io.StringIO(text)))
+
+
+def test_bedgraph_parses_values_and_ignores_headers():
+    text = "track type=bedGraph\n#comment\n\nchr1 0 5 3\nchr1 5 5 7\nchr1 5 9 0\nchr1 12 15 2.0\nchr2 0 3 1 extra\n"
+    assert bedgraph(text) == [
+        ("chr1", 0, 5, 3),
+        ("chr1", 5, 5, 7),
+        ("chr1", 5, 9, 0),
+        ("chr1", 12, 15, 2),
+        ("chr2", 0, 3, 1),
+    ]
+
+
+def test_bedgraph_reader_weights_positions_and_skips_zeros():
+    reader = BedGraphReader(io.StringIO("chr1 0 2 3\nchr1 2 4 0\nchr1 4 5 1\n"))
+    assert list(reader) == [("chr1", 0, 3), ("chr1", 1, 3), ("chr1", 4, 1)]
+
+
+@pytest.mark.parametrize("value", ["2.5", "-1", "-1.0", "x", "nan", "inf", "1e400"])
+def test_bedgraph_rejects_values_that_are_not_non_negative_integers(value):
+    with pytest.raises(InputFormatError, match="line 1: the value must be a non-negative integer"):
+        bedgraph(f"chr1 0 5 {value}\n")
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("chr1 0 5\n", "4 columns"),
+        ("chr1 5 3 1\n", "invalid interval"),
+        ("chr1 0 10 1\nchr1 5 20 1\n", r"chr1 0 10 \(line 1\) and chr1 5 20 \(line 2\) overlap"),
+        ("chr1 0 10 1\nchr1 0 10 1\n", "overlap"),
+        ("chr1 10 20 1\nchr1 0 5 1\n", "not sorted"),
+        ("chr1 0 5 1\nchr2 0 5 1\nchr1 10 20 1\n", "not all together"),
+    ],
+)
+def test_bedgraph_rejects_malformed_unsorted_and_overlapping_files(text, message):
+    with pytest.raises(InputFormatError, match=message):
+        bedgraph(text)
