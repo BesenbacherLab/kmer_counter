@@ -64,7 +64,6 @@ data = [
 [dependency-groups]
 maintain = [
     "git-changelog>=2.5",
-    "twine>=5.1",
     "yore>=0.3.3",
 ]
 ci = [

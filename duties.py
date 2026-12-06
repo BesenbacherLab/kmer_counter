@@ -155,12 +155,21 @@ def build(ctx: Context) -> None:
 
 @duty
 def publish(ctx: Context) -> None:
-    """Publish source and wheel distributions to PyPI."""
-    if not Path("dist").exists():
-        ctx.run("false", title="No distribution files found")
-    dists = [str(dist) for dist in Path("dist").iterdir() if dist.suffix in (".gz", ".whl")]
+    """Publish the source and wheel distributions of the current version to PyPI.
+
+    `uv publish` reads the PyPI token from the `UV_PUBLISH_TOKEN` environment variable.
+    Only the files for the version in `pyproject.toml` are uploaded, and files already on PyPI are skipped.
+    """
+    version = subprocess.check_output(["uv", "version", "--short"], text=True).strip()  # noqa: S607
+    dists = sorted(
+        str(dist)
+        for dist in Path("dist").glob("*")
+        if dist.name.endswith(f"-{version}.tar.gz") or (dist.suffix == ".whl" and f"-{version}-" in dist.name)
+    )
+    if not dists:
+        ctx.run("false", title=f"No distribution files found for version {version}")
     ctx.run(
-        tools.twine.upload(*dists, skip_existing=True),
+        ["uv", "publish", "--check-url", "https://pypi.org/simple/", *dists],
         title="Publishing distributions to PyPI",
         pty=PTY,
     )
