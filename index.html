@@ -563,6 +563,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#counting-only-the-variants-inside-regions" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Counting only the variants inside regions
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#output" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -726,6 +737,17 @@ And for deletion start breakpoints:
 This will produce 2 counts for each deletion; one for the start breakpoint and one for the reverse complement of the k-mer at the end breakpoint.</p>
 <p>The k-mers are centred on the breakpoint, and <code>--radius R</code> (default 1) sets how many bases are included on each side, so the k-mers have length 2R. The breakpoint types are <code>ins</code> (insertions), <code>del_start</code> and <code>del_end</code> (the start or end breakpoint of deletions), <code>del</code> (both deletion breakpoints) and <code>all</code>.</p>
 <p>Indels must be left-aligned (as produced by, for example, <code>bcftools norm</code>). An indel in a repeat can often be placed at several positions. By default every possible position gets a fraction of the count, so the counts are not integers. With <code>--sample</code>, one of the possible positions is chosen at random instead. Use <code>--seed</code> to make the random choices reproducible. Variants that are not indels, and complex variants, are ignored with a warning.</p>
+<h3 id="counting-only-the-variants-inside-regions">Counting only the variants inside regions<a class="headerlink" href="#counting-only-the-variants-inside-regions" title="Permanent link">&para;</a></h3>
+<p><code>snv</code> and <code>indel</code> can skip the variants outside a set of regions, so the mutation counts and the background counts use the same regions:
+<div class="highlight"><pre><span></span><code>kmer_counter<span class="w"> </span>snv<span class="w"> </span>--bed<span class="w"> </span><span class="o">{</span>regions<span class="o">}</span>.bed<span class="w"> </span>-r<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="o">{</span>genome<span class="o">}</span>.2bit<span class="w"> </span><span class="o">{</span>snv_file<span class="o">}</span>
+kmer_counter<span class="w"> </span>indel<span class="w"> </span>--bedgraph<span class="w"> </span><span class="o">{</span>weights<span class="o">}</span>.bedgraph<span class="w"> </span>-r<span class="w"> </span><span class="m">2</span><span class="w"> </span>--sample<span class="w"> </span><span class="o">{</span>genome<span class="o">}</span>.2bit<span class="w"> </span><span class="o">{</span>variants<span class="o">}</span><span class="w"> </span>ins
+</code></pre></div>
+With <code>--bedgraph</code>, intervals with value 0 count as outside. An indel is inside if its anchor base (the position in the positions file) is.</p>
+<p>The region file and the variants are both read as streams, without loading either into memory, so both must be sorted in the same order: by chromosome name in byte order, then by position. <code>LC_ALL=C sort -k1,1 -k2,2n</code> sorts both kinds of file that way (for the background counts the order of the chromosomes doesn't matter, but here it does):
+<div class="highlight"><pre><span></span><code><span class="nv">LC_ALL</span><span class="o">=</span>C<span class="w"> </span>sort<span class="w"> </span>-k1,1<span class="w"> </span>-k2,2n<span class="w"> </span><span class="o">{</span>regions<span class="o">}</span>.bed<span class="w"> </span>&gt;<span class="w"> </span><span class="o">{</span>regions<span class="o">}</span>.sorted.bed
+<span class="nv">LC_ALL</span><span class="o">=</span>C<span class="w"> </span>sort<span class="w"> </span>-k1,1<span class="w"> </span>-k2,2n<span class="w"> </span><span class="o">{</span>snv_file<span class="o">}</span><span class="w"> </span>&gt;<span class="w"> </span><span class="o">{</span>snv_file<span class="o">}</span>.sorted
+</code></pre></div>
+kmer_counter stops with an error if either file is out of order. The numbers of variants inside and outside the regions are written to standard error.</p>
 <h3 id="output">Output<a class="headerlink" href="#output" title="Permanent link">&para;</a></h3>
 <p>The counts are written to standard output, one k-mer per line, sorted by k-mer:
 <div class="highlight"><pre><span></span><code>ACA 12
