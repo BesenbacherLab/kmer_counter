@@ -12,6 +12,8 @@ from kmer_counter.utils import BadContextError, get_indel_contexts, get_possible
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from kmer_counter.readers import RegionFilter
+
 BREAKPOINT_TYPES = ("ins", "del_start", "del_end", "del", "all")
 REVERSE_COMPLEMENT_METHODS = ("none", "middle", "lexicographic", "both")
 
@@ -24,6 +26,7 @@ def count_indels(
     sample_breakpoints: bool = True,  # noqa: FBT001, FBT002
     *,
     rng: random.Random | None = None,
+    regions: RegionFilter | None = None,
 ) -> defaultdict[str, float]:
     """Count k-mers at indel breakpoints.
 
@@ -43,6 +46,9 @@ def count_indels(
             possible position gets a fraction of the count.
         rng: Random number generator used when `sample_breakpoints` is True.
             Pass `random.Random(seed)` for reproducible results.
+        regions: Optional filter: only indels whose anchor base (the position
+            in the file) is inside its regions are counted. The others are
+            skipped first, without a warning.
 
     Raises:
         ValueError: If `break_point_type` is unknown or `radius` is smaller than 1.
@@ -62,6 +68,8 @@ def count_indels(
     unknown_chroms = set()
 
     for line, chrom, pos, orig_ref, orig_alt in read_variants(mutations):
+        if regions is not None and not regions.contains(chrom, pos - 1):
+            continue
         ref, alt = orig_ref, orig_alt
         if len(ref) == len(alt):
             warn("Non-indel variant ignored:", line)

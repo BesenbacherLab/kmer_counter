@@ -13,7 +13,14 @@ from typing import TYPE_CHECKING, TextIO
 import py2bit
 
 from kmer_counter.counters import BREAKPOINT_TYPES, REVERSE_COMPLEMENT_METHODS, count_indels, count_non_indels
-from kmer_counter.readers import AllAutoReader, BedGraphReader, BedReader, InputFormatError, PosReader
+from kmer_counter.readers import (
+    AllAutoReader,
+    BedGraphReader,
+    BedReader,
+    InputFormatError,
+    PosReader,
+    RegionFilter,
+)
 from kmer_counter.utils import possible_kmers
 
 if TYPE_CHECKING:
@@ -25,6 +32,27 @@ POSITIONS_HELP = (
     "Other columns, empty lines and lines starting with '#' are ignored."
 )
 INCLUDE_ZEROS_HELP = "Also output the possible k-mers that were not seen, with count 0."
+FILTER_SORT_HELP = (
+    "The file must not have overlapping intervals, and it and the variants must both be sorted by chromosome "
+    "name in byte order and then by position, as `LC_ALL=C sort -k1,1 -k2,2n` does, because both are read as "
+    "streams."
+)
+
+
+def _add_region_filter(parser: argparse.ArgumentParser, what: str) -> None:
+    """Add the mutually exclusive --bed and --bedgraph options that filter variants by region."""
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--bed",
+        metavar="FILE",
+        help=f"Only count {what} that lie inside the intervals of this BED file (may be gzipped). {FILTER_SORT_HELP}",
+    )
+    group.add_argument(
+        "--bedgraph",
+        metavar="FILE",
+        help=f"Only count {what} that lie inside the intervals of this bedGraph file whose value is above 0 "
+        f"(may be gzipped). {FILTER_SORT_HELP}",
+    )
 
 
 def _int_at_least(minimum: int) -> Callable[[str], int]:
@@ -74,6 +102,7 @@ def get_parser() -> argparse.ArgumentParser:
         default=1,
         help="Count the k-mer from R bases before to R bases after each SNV, i.e. k-mers of length 2R+1 (default: 1).",
     )
+    _add_region_filter(snv_parser, "SNVs")
     snv_parser.add_argument("--include_zeros", action="store_true", help=INCLUDE_ZEROS_HELP)
 
     indel_parser = subparsers.add_parser(
@@ -112,6 +141,7 @@ def get_parser() -> argparse.ArgumentParser:
         type=int,
         help="Seed for the random choices made by --sample, to get reproducible results.",
     )
+    _add_region_filter(indel_parser, "indels (by their anchor base, the position in the file)")
     indel_parser.add_argument("--include_zeros", action="store_true", help=INCLUDE_ZEROS_HELP)
 
     bg_parser = subparsers.add_parser(
@@ -182,6 +212,19 @@ def _open_input(path: str, stack: ExitStack, parser: argparse.ArgumentParser) ->
         parser.error(f"can't open {path}: {error.strerror}")
 
 
+def _open_region_filter(
+    opts: argparse.Namespace,
+    stack: ExitStack,
+    parser: argparse.ArgumentParser,
+) -> RegionFilter | None:
+    """Open the region filter given with --bed or --bedgraph, if any."""
+    if opts.bed is not None:
+        return RegionFilter.from_bed(_open_input(opts.bed, stack, parser), opts.bed)
+    if opts.bedgraph is not None:
+        return RegionFilter.from_bedgraph(_open_input(opts.bedgraph, stack, parser), opts.bedgraph)
+    return None
+
+
 def main(args: list[str] | None = None) -> int:
     """Run the main program.
 
@@ -215,18 +258,22 @@ def main(args: list[str] | None = None) -> int:
         parser.error(f"can't read 2bit file: {opts.ref_genome}")
 
     source = opts.ref_genome  # the file named in error messages
+    regions = None
     with ExitStack() as stack:
         stack.callback(tb.close)
         try:
-            if opts.command == "indel":
+            if opts.command in {"indel", "snv"}:
+                if opts.mutations == "-" and "-" in {opts.bed, opts.bedgraph}:
+                    parser.error("the variants and the regions can't both be read from standard input")
+                regions = _open_region_filter(opts, stack, parser)
                 source = opts.mutations
                 mutations = _open_input(opts.mutations, stack, parser)
+            if opts.command == "indel":
                 rng = random.Random(opts.seed)  # noqa: S311
-                kmer_count = count_indels(mutations, tb, opts.type, opts.radius, opts.sample, rng=rng)
+                kmer_count = count_indels(mutations, tb, opts.type, opts.radius, opts.sample, rng=rng, regions=regions)
                 kmer_length, method, focal = 2 * opts.radius, "none", 0
             elif opts.command == "snv":
-                source = opts.mutations
-                dreader = PosReader(_open_input(opts.mutations, stack, parser), tb)
+                dreader = PosReader(mutations, tb, regions)
                 kmer_count = count_non_indels(tb, dreader, opts.radius, opts.radius, "middle")
                 kmer_length, method, focal = 2 * opts.radius + 1, "middle", opts.radius
             else:  # background
@@ -246,9 +293,18 @@ def main(args: list[str] | None = None) -> int:
                     dreader = AllAutoReader(tb)
                 kmer_count = count_non_indels(tb, dreader, before, after, method)
                 kmer_length, focal = before + after + 1, before
+            if regions is not None:
+                regions.finish()
         except InputFormatError as error:
-            print(f"kmer_counter: error: {source}: {error}", file=sys.stderr)
+            print(f"kmer_counter: error: {error.source or source}: {error}", file=sys.stderr)
             return 1
+
+    if regions is not None:
+        print(
+            f"kmer_counter: {regions.n_inside} variants inside and {regions.n_outside} outside the regions "
+            f"of {regions.name}",
+            file=sys.stderr,
+        )
 
     if opts.include_zeros:
         for kmer in possible_kmers(kmer_length, method, focal):

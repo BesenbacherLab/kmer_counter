@@ -14,7 +14,13 @@ _AUTOSOME = re.compile(r"(chr)?(\d+)", flags=re.IGNORECASE)
 
 
 class InputFormatError(ValueError):
-    """Raised when an input file is malformed."""
+    """Raised when an input file is malformed.
+
+    `source` is the name of the file, when it differs from the one being read
+    by the command (as for the region file of `RegionFilter`).
+    """
+
+    source: str | None = None
 
 
 def read_variants(f: Iterable[str]) -> Iterator[tuple[str, str, int, str, str]]:
@@ -212,28 +218,153 @@ def read_bedgraph_intervals(f: Iterable[str]) -> Iterator[tuple[str, int, int, i
         yield chrom, start, end, _parse_count(fields[3], line_number)
 
 
+_SORT_HINT = "sort with: LC_ALL=C sort -k1,1 -k2,2n"
+
+
+class RegionFilter:
+    """Tell whether variants lie inside the intervals of a BED or bedGraph file, reading both as streams.
+
+    Only the current interval is kept in memory, so the variants must come in the
+    same order as the intervals: sorted by chromosome name in byte order and
+    then by position, as `LC_ALL=C sort -k1,1 -k2,2n` sorts both files. Both
+    orders are checked while reading; call `finish` after the last variant to
+    check the rest of the interval file. bedGraph intervals with value 0 count
+    as outside.
+
+    Errors in the interval file are raised with the attribute `source` set to its
+    name, so the caller can name the right file.
+    """
+
+    def __init__(self, intervals: Iterable[tuple[str, int, int]], name: str) -> None:
+        """Create the filter.
+
+        Args:
+            intervals: `(chrom, start, end)` tuples (0-based, half-open), such as
+                from `read_bed_intervals`.
+            name: Name of the interval file, used in error messages.
+        """
+        self._intervals = iter(intervals)
+        self.name = name
+        self._current: tuple[str, int, int] | None = None
+        self._started = False
+        self._chrom: str | None = None
+        self._pos = -1
+        self.n_inside = 0
+        self.n_outside = 0
+
+    @classmethod
+    def from_bed(cls, f: Iterable[str], name: str) -> RegionFilter:
+        """Make a filter from an open BED file (see `read_bed_intervals`)."""
+        return cls(read_bed_intervals(f), name)
+
+    @classmethod
+    def from_bedgraph(cls, f: Iterable[str], name: str) -> RegionFilter:
+        """Make a filter from an open bedGraph file; intervals with value 0 are left out."""
+        return cls(((c, s, e) for c, s, e, v in read_bedgraph_intervals(f) if v > 0), name)
+
+    def _next_interval(self) -> tuple[str, int, int] | None:
+        try:
+            interval = next(self._intervals, None)
+        except InputFormatError as error:
+            error.source = self.name
+            raise
+        previous = self._current
+        if interval is not None and previous is not None and interval[0] < previous[0]:
+            error = InputFormatError(
+                f"{previous[0]} comes before {interval[0]}, but the chromosomes must be sorted by name in "
+                f"byte order to filter variants; {_SORT_HINT}",
+            )
+            error.source = self.name
+            raise error
+        return interval
+
+    def finish(self) -> None:
+        """Read the rest of the interval file, so its order is checked to the end.
+
+        Variants on a chromosome that comes too early in the interval file would
+        otherwise be skipped silently when no later variant makes the filter read
+        past it.
+
+        Raises:
+            InputFormatError: If the intervals are not sorted or the file is malformed.
+        """
+        if not self._started:
+            self._current = self._next_interval()
+            self._started = True
+        while self._current is not None:
+            self._current = self._next_interval()
+
+    def contains(self, chrom: str, pos: int) -> bool:
+        """Tell whether a position is inside an interval.
+
+        Args:
+            chrom: Chromosome.
+            pos: 0-based position. Successive calls must be sorted (see the class
+                description).
+
+        Raises:
+            InputFormatError: If the positions or the intervals are not sorted, or
+                the interval file is malformed.
+
+        Returns:
+            True if the position is inside an interval (with a value above 0).
+        """
+        if chrom != self._chrom:
+            if self._chrom is not None and chrom < self._chrom:
+                raise InputFormatError(
+                    f"the variants are not sorted: {chrom} comes after {self._chrom}, but the chromosomes must be "
+                    f"sorted by name in byte order to filter variants by region; {_SORT_HINT}",
+                )
+            self._chrom = chrom
+        elif pos < self._pos:
+            raise InputFormatError(
+                f"the variants are not sorted: {chrom} position {pos + 1} comes after position {self._pos + 1}; "
+                f"{_SORT_HINT}",
+            )
+        self._pos = pos
+        if not self._started:
+            self._current = self._next_interval()
+            self._started = True
+        while self._current is not None and (
+            self._current[0] < chrom or (self._current[0] == chrom and self._current[2] <= pos)
+        ):
+            self._current = self._next_interval()
+        current = self._current
+        inside = current is not None and current[0] == chrom and current[1] <= pos
+        if inside:
+            self.n_inside += 1
+        else:
+            self.n_outside += 1
+        return inside
+
+
 class PosReader:
     """Read SNVs from a positions file and yield their 0-based positions.
 
-    Non-SNVs, variants on chromosomes that are not in the 2bit file, positions
-    outside the chromosome and variants whose reference allele doesn't match the
-    2bit file are skipped with a warning.
+    With a region filter, variants outside the regions are skipped first,
+    without a warning. Non-SNVs, variants on chromosomes that are not in the
+    2bit file, positions outside the chromosome and variants whose reference
+    allele doesn't match the 2bit file are skipped with a warning.
     """
 
-    def __init__(self, f: TextIO, tb: object) -> None:
+    def __init__(self, f: TextIO, tb: object, regions: RegionFilter | None = None) -> None:
         """Create the reader.
 
         Args:
             f: Open positions file (see `read_variants`).
             tb: py2bit TwoBit object.
+            regions: Optional filter; only variants inside its regions are read.
         """
         self.f = f
         self.tb = tb
+        self.regions = regions
 
     def __iter__(self) -> Iterator[tuple[str, int, int]]:
         chroms = self.tb.chroms()
         unknown_chroms = set()
         for line, chrom, pos, ref, alt in read_variants(self.f):
+            if self.regions is not None and not self.regions.contains(chrom, pos - 1):
+                continue
             if len(ref) != 1 or len(alt) != 1:
                 warn("Non-SNV variant ignored:", line)
                 continue

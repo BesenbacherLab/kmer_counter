@@ -10,6 +10,7 @@ from kmer_counter.readers import (
     BedReader,
     InputFormatError,
     PosReader,
+    RegionFilter,
     read_bed_intervals,
     read_bedgraph_intervals,
     read_variants,
@@ -185,3 +186,78 @@ def test_bedgraph_rejects_values_that_are_not_non_negative_integers(value):
 def test_bedgraph_rejects_malformed_unsorted_and_overlapping_files(text, message):
     with pytest.raises(InputFormatError, match=message):
         bedgraph(text)
+
+
+def region_filter(text, *, bedgraph=False):
+    f = io.StringIO(text)
+    return RegionFilter.from_bedgraph(f, "regions") if bedgraph else RegionFilter.from_bed(f, "regions")
+
+
+def test_region_filter_streams_sorted_variants():
+    regions = region_filter("chr1 2 4\nchr1 10 11\nchr3 0 5\n")
+    queries = [
+        ("chr1", 0),
+        ("chr1", 2),
+        ("chr1", 3),
+        ("chr1", 3),
+        ("chr1", 4),
+        ("chr1", 10),
+        ("chr1", 11),
+        ("chr2", 1),
+        ("chr3", 4),
+        ("chr3", 5),
+        ("chr4", 0),
+    ]
+    inside = [regions.contains(chrom, pos) for chrom, pos in queries]
+    assert inside == [False, True, True, True, False, True, False, False, True, False, False]
+    assert (regions.n_inside, regions.n_outside) == (5, 6)
+
+
+def test_region_filter_bedgraph_value_zero_is_outside():
+    regions = region_filter("chr1 0 2 3\nchr1 2 4 0\nchr1 4 6 1\n", bedgraph=True)
+    assert [regions.contains("chr1", pos) for pos in range(7)] == [True, True, False, False, True, True, False]
+
+
+def test_region_filter_byte_order_of_chromosomes():
+    # "chr10" sorts before "chr2" in byte order.
+    regions = region_filter("chr10 0 5\nchr2 0 5\n")
+    assert regions.contains("chr10", 1)
+    assert regions.contains("chr2", 1)
+
+
+@pytest.mark.parametrize(
+    ("queries", "message"),
+    [
+        ([("chr1", 5), ("chr1", 3)], "position 4 comes after position 6"),
+        ([("chr2", 5), ("chr10", 3)], "chr10 comes after chr2"),
+    ],
+)
+def test_region_filter_rejects_unsorted_variants(queries, message):
+    regions = region_filter("chr1 0 10\nchr2 0 10\n")
+    first, second = queries
+    regions.contains(*first)
+    with pytest.raises(InputFormatError, match=message):
+        regions.contains(*second)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("chr2 0 5\nchr10 0 5\n", "chr2 comes before chr10"),
+        ("chr1 0 5\nchr1 3 8\n", "overlap"),
+        ("chr1 5 3\n", "invalid interval"),
+    ],
+)
+def test_region_filter_errors_name_the_region_file(text, message):
+    regions = region_filter(text)
+    with pytest.raises(InputFormatError, match=message) as error:
+        regions.finish()
+    assert error.value.source == "regions"
+
+
+def test_region_filter_finish_checks_the_rest_of_the_file():
+    regions = region_filter("chr1 0 5\nchr2 0 5\nchr10 0 5\n")
+    assert regions.contains("chr1", 1)
+    with pytest.raises(InputFormatError, match="chr2 comes before chr10"):
+        regions.finish()
+    assert region_filter("").finish() is None

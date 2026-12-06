@@ -108,6 +108,21 @@ The k-mers are centred on the breakpoint, and `--radius R` (default 1) sets how 
 
 Indels must be left-aligned (as produced by, for example, `bcftools norm`). An indel in a repeat can often be placed at several positions. By default every possible position gets a fraction of the count, so the counts are not integers. With `--sample`, one of the possible positions is chosen at random instead. Use `--seed` to make the random choices reproducible. Variants that are not indels, and complex variants, are ignored with a warning.
 
+### Counting only the variants inside regions
+`snv` and `indel` can skip the variants outside a set of regions, so the mutation counts and the background counts use the same regions:
+```bash
+kmer_counter snv --bed {regions}.bed -r 2 {genome}.2bit {snv_file}
+kmer_counter indel --bedgraph {weights}.bedgraph -r 2 --sample {genome}.2bit {variants} ins
+```
+With `--bedgraph`, intervals with value 0 count as outside. An indel is inside if its anchor base (the position in the positions file) is.
+
+The region file and the variants are both read as streams, without loading either into memory, so both must be sorted in the same order: by chromosome name in byte order, then by position. `LC_ALL=C sort -k1,1 -k2,2n` sorts both kinds of file that way (for the background counts the order of the chromosomes doesn't matter, but here it does):
+```bash
+LC_ALL=C sort -k1,1 -k2,2n {regions}.bed > {regions}.sorted.bed
+LC_ALL=C sort -k1,1 -k2,2n {snv_file} > {snv_file}.sorted
+```
+kmer_counter stops with an error if either file is out of order. The numbers of variants inside and outside the regions are written to standard error.
+
 ### Output
 The counts are written to standard output, one k-mer per line, sorted by k-mer:
 ```

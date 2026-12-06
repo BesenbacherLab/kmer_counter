@@ -3,6 +3,7 @@
 import gzip
 import io
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -272,3 +273,69 @@ def test_include_zeros(capsys, args, n_kmers):
     counts = parse_output(out)
     assert len(counts) == n_kmers
     assert {k: v for k, v in counts.items() if v} == parse_output(without_zeros)
+
+
+def test_snv_region_filter(capsys, tmp_path):
+    chrom = "chr1:1012200-1012400"
+    bed = tmp_path / "regions.bed"
+    bed.write_text(f"{chrom} 18 38\n{chrom} 100 187\n")  # 1-based positions 19-38 and 101-187
+    variants = Path(POS_FILE).read_text().splitlines()
+    in_bed = [v for v in variants if 18 < int(v.split()[1]) <= 38 or 100 < int(v.split()[1]) <= 187]
+    inside = tmp_path / "inside.txt"
+    inside.write_text("".join(f"{v}\n" for v in in_bed))
+    assert 0 < len(in_bed) < len(variants)
+    code, expected, _ = run(capsys, ["snv", TEST_2BIT, str(inside), "-r1"])
+    assert code == 0
+    code, out, err = run(capsys, ["snv", TEST_2BIT, POS_FILE, "-r1", "--bed", str(bed)])
+    assert code == 0
+    assert out == expected
+    assert f"{len(in_bed)} variants inside and {len(variants) - len(in_bed)} outside" in err
+
+
+def test_snv_region_filter_bedgraph_zero_means_outside(capsys, tmp_path):
+    bedgraph = tmp_path / "regions.bedgraph"
+    bedgraph.write_text("chr1:1012200-1012400 0 100 0\nchr1:1012200-1012400 100 200 7\n")
+    bed = tmp_path / "regions.bed"
+    bed.write_text("chr1:1012200-1012400 100 200\n")
+    code, expected, _ = run(capsys, ["snv", TEST_2BIT, POS_FILE, "-r1", "--bed", str(bed)])
+    assert code == 0
+    code, out, _ = run(capsys, ["snv", TEST_2BIT, POS_FILE, "-r1", "--bedgraph", str(bedgraph)])
+    assert code == 0
+    assert out == expected
+    assert out != run(capsys, ["snv", TEST_2BIT, POS_FILE, "-r1"])[1]
+
+
+def test_indel_region_filter_uses_the_anchor_base(capsys, tmp_path):
+    variants = tmp_path / "indels.txt"
+    variants.write_text("chr1:1012200-1012400 106 C CCT\n")
+    args = ["indel", TEST_2BIT, str(variants), "ins", "-r2"]
+    bed = tmp_path / "regions.bed"
+    bed.write_text("chr1:1012200-1012400 105 106\n")  # the anchor base, 1-based position 106
+    assert run(capsys, [*args, "--bed", str(bed)])[1] == run(capsys, args)[1]
+    bed.write_text("chr1:1012200-1012400 106 120\n")  # the bases after it
+    code, out, err = run(capsys, [*args, "--bed", str(bed)])
+    assert code == 0
+    assert out == ""
+    assert "0 variants inside and 1 outside" in err
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"variants": "chr1 5 A T\nchr1 3 A T\n", "regions": "chr1 0 10\n", "bad": "variants", "error": "not sorted"},
+        {"variants": "chr1 5 A T\n", "regions": "chr2 0 9\nchr10 0 9\n", "bad": "regions", "error": "byte order"},
+    ],
+)
+def test_region_filter_sort_errors(capsys, make_genome, tmp_path, case):
+    genome = make_genome({"chr1": "ACGTACGTAC" * 2, "chr2": "ACGTACGTAC", "chr10": "ACGTACGTAC"})
+    (tmp_path / "variants").write_text(case["variants"])
+    (tmp_path / "regions").write_text(case["regions"])
+    code, out, err = run(capsys, ["snv", genome, str(tmp_path / "variants"), "--bed", str(tmp_path / "regions")])
+    assert code == 1
+    assert out == ""
+    assert f"error: {tmp_path / case['bad']}: " in err
+    assert case["error"] in err
+
+
+def test_region_filter_and_variants_cannot_both_be_stdin(capsys):
+    assert run(capsys, ["snv", TEST_2BIT, "-", "--bed", "-"])[0] == 2
